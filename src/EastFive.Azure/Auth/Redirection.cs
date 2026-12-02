@@ -128,8 +128,9 @@ namespace EastFive.Azure.Auth
                                 :
                                 new Ref<Authorization>(Security.SecureGuid.Generate()),
                             Method = authentication.authenticationId,
-                            parameters = extraParams,
-                            authorized = true,
+                            parameters = StoredParameters.ToStore(loginProvider, extraParams),
+                            // Nothing has decided yet: the success paths below set it themselves.
+                            authorized = false,
                         };
                         return await ProcessAsync(authorization,
                                 async (authorizationUpdated) =>
@@ -357,7 +358,7 @@ namespace EastFive.Azure.Auth
 
                 onLocated: async (internalAccountId, claims) =>
                 {
-                    authorization.parameters = extraParams;
+                    authorization.parameters = StoredParameters.ToStore(loginProvider, extraParams);
                     authorization.accountIdMaybe = internalAccountId;
                     authorization.authorized = true;
                     authorization.claims = claims;
@@ -367,7 +368,7 @@ namespace EastFive.Azure.Auth
 
                 onInterupted: async (interceptionUrl, internalAccountId, claims) =>
                 {
-                    authorization.parameters = extraParams;
+                    authorization.parameters = StoredParameters.ToStore(loginProvider, extraParams);
                     authorization.accountIdMaybe = internalAccountId;
                     authorization.authorized = true;
                     authorization.claims = claims;
@@ -378,7 +379,7 @@ namespace EastFive.Azure.Auth
                 onGeneralFailure: async (why) =>
                 {
                     // Save params so they can be used later
-                    authorization.parameters = extraParams;
+                    authorization.parameters = StoredParameters.ToStore(loginProvider, extraParams);
                     await saveAsync(authorization);
                     return onGeneralFailure(why, authorization);
                 },
