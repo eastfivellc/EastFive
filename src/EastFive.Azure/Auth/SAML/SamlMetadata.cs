@@ -38,7 +38,6 @@ namespace EastFive.Azure.Auth
     {
         private const string ProtocolSupport = "urn:oasis:names:tc:SAML:2.0:protocol";
         private const string BindingHttpPost = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST";
-        private const string BindingHttpRedirect = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect";
         private const string DefaultNameIdFormat = "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent";
 
         public static IHttpResponse BuildMetadataXml(
@@ -57,21 +56,17 @@ namespace EastFive.Azure.Auth
                             .ById(tag)
                             .CompileRequest()
                             .RequestUri;
-            var sloUri = samlRedirectQuery
-                            .HttpAction("logout")
-                            .ById(tag)
-                            .CompileRequest()
-                            .RequestUri;
             var samlConfiguration = SamlConfiguration.Current();
             var nameIdFormat = samlConfiguration?.NameIdFormat is { } configuredFormat && !string.IsNullOrWhiteSpace(configuredFormat)
                 ? configuredFormat
                 : DefaultNameIdFormat;
             var signingCertBase64 = CertificateBase64(samlConfiguration?.ServiceProviderCertificate);
-            var xml = BuildMetadataDocument(entityId, acsUri, sloUri, nameIdFormat, signingCertBase64);
+            var xml = BuildMetadataDocument(entityId, acsUri, nameIdFormat, signingCertBase64);
             return onSuccess(xml);
         }
 
-        private static string BuildMetadataDocument(string entityId, Uri acsUri, Uri sloUri,
+        // No SingleLogoutService: SAML logout is not supported (SAMLRedirect.LogoutAsync answers 404).
+        private static string BuildMetadataDocument(string entityId, Uri acsUri,
             string nameIdFormat, string signingCertBase64)
         {
             var md = XNamespace.Get("urn:oasis:names:tc:SAML:2.0:metadata");
@@ -85,12 +80,6 @@ namespace EastFive.Azure.Auth
                         new XElement(ds + "X509Data",
                             new XElement(ds + "X509Certificate", signingCertBase64))));
 
-            var sloService = sloUri == default(Uri)
-                ? default(XElement)
-                : new XElement(md + "SingleLogoutService",
-                    new XAttribute("Binding", BindingHttpRedirect),
-                    new XAttribute("Location", sloUri.AbsoluteUri));
-
             var spSsoDescriptor = new XElement(md + "SPSSODescriptor",
                 new XAttribute("protocolSupportEnumeration", ProtocolSupport),
                 new XAttribute("AuthnRequestsSigned", "false"),
@@ -98,7 +87,6 @@ namespace EastFive.Azure.Auth
                 new XElement[]
                 {
                     keyDescriptor,
-                    sloService,
                     new XElement(md + "NameIDFormat", nameIdFormat),
                     new XElement(md + "AssertionConsumerService",
                         new XAttribute("Binding", BindingHttpPost),
