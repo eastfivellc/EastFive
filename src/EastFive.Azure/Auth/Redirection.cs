@@ -318,9 +318,10 @@ namespace EastFive.Azure.Auth
         /// Where a refused sign-in goes when the account provider implements
         /// <see cref="IProvideRejectionRedirect"/>: the provider is handed the authorization's
         /// return location (an absolute URI, or a relative one resolved against the configured
-        /// landing page, as the success path does) and chooses the redirect. EastFive adds no
-        /// authorization id and leaves the authorization untouched. <paramref name="onDefault"/>
-        /// when the provider lacks the hook or declines, or there is no return location.
+        /// landing page, as the success path does, see <see cref="ReturnAddress"/>) and chooses the
+        /// redirect. EastFive adds no authorization id and leaves the authorization untouched.
+        /// <paramref name="onDefault"/> when the provider lacks the hook or declines, there is no
+        /// return location, or its host is not allowed (<see cref="ReturnAddress.Check{TResult}(Uri, IHttpRequest, Func{Uri, TResult}, Func{Uri, string, TResult}, Func{TResult})"/>).
         /// </summary>
         public static TResult RejectionRedirect<TResult>(Authorization authorization, string why,
                 IProvideAccountInformation accountInformation, IHttpRequest request,
@@ -330,25 +331,12 @@ namespace EastFive.Azure.Auth
             if (accountInformation is not IProvideRejectionRedirect rejectionRedirect)
                 return onDefault();
 
-            var returnLocation = ReturnLocation(authorization);
-            if (returnLocation is null)
-                return onDefault();
-
-            return rejectionRedirect.DescribeRejection(why, returnLocation, request,
-                onRedirect,
+            return ReturnAddress.Check(authorization.LocationAuthenticationReturn, request,
+                returnLocation => rejectionRedirect.DescribeRejection(why, returnLocation, request,
+                    onRedirect,
+                    onDefault),
+                (notAllowed, reason) => onDefault(),
                 onDefault);
-
-            static Uri ReturnLocation(Authorization authorization)
-            {
-                var location = authorization.LocationAuthenticationReturn;
-                if (location is null)
-                    return null;
-                if (location.IsAbsoluteUri)
-                    return location;
-                return SessionServerConfiguration.WithLandingPage(
-                    landingPage => new Uri(landingPage, location),
-                    why => default(Uri));
-            }
         }
 
         public static async Task<TResult> AuthorizeWithAccountAsync<TResult>(Authorization authorization,

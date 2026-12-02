@@ -51,7 +51,7 @@ namespace EastFive.Azure.Auth
             if (!(authorizationProvider is IProvideRedirection))
                 return await await ComputeRedirectAsync(accountIdMaybe, authParams,
                         method, authorization, endpoints,
-                        authorizationProvider,
+                        authorizationProvider, request,
                     (fullUri) => finishUrlAsync(fullUri),
                     onInvalidParameter.AsAsyncFunc(),
                     onFailure.AsAsyncFunc());
@@ -64,7 +64,7 @@ namespace EastFive.Azure.Auth
                 (redirectUri, kvps) => finishUrlAsync(redirectUri, kvps, SetRedirectParameters),
                 async () => await await ComputeRedirectAsync(accountIdMaybe, authParams,
                         method, authorization, endpoints,
-                        authorizationProvider,
+                        authorizationProvider, request,
                     (fullUri) => finishUrlAsync(fullUri),
                     onInvalidParameter.AsAsyncFunc(),
                     onFailure.AsAsyncFunc()),
@@ -98,33 +98,32 @@ namespace EastFive.Azure.Auth
                     });
         }
 
-        private static async Task<TResult> ComputeRedirectAsync<TResult>(
+        /// <summary>
+        /// The success redirect when the login method chooses none of its own: the authorization's
+        /// return address, else a <c>REDIRECT_URI</c> parameter, else the landing page. The first two
+        /// are supplied by the caller, so each is checked with <see cref="ReturnAddress"/> just
+        /// before it is used: an address on a host that is not allowed is
+        /// <paramref name="onInvalidParameter"/>, never a redirect. A relative return address with no
+        /// landing page to resolve it against falls through, as it always has.
+        /// </summary>
+        internal static async Task<TResult> ComputeRedirectAsync<TResult>(
                 Guid? accountIdMaybe, IDictionary<string, string> authParams,
                 Method method,
                 Authorization authorization, IInvokeApplication endpoints,
                 IProvideAuthorization authorizationProvider,
+                IHttpRequest request,
             Func<Uri, TResult> onSuccess,
             Func<string, string, TResult> onInvalidParameter,
             Func<string, TResult> onFailure)
         {
             if (!authorization.LocationAuthenticationReturn.IsDefaultOrNull())
             {
-                if (authorization.LocationAuthenticationReturn.IsAbsoluteUri)
-                {
-                    var redirectUrl = SetRedirectParameters(authorization, authorization.LocationAuthenticationReturn);
-                    return onSuccess(redirectUrl);
-                }
-                else
-                {
-                    var redirectUrl = EastFive.Azure.Auth.SessionServerConfiguration.WithLandingPage(
-                        (landingPage) => new Uri(landingPage, authorization.LocationAuthenticationReturn),
-                        (why) => default(Uri));
-                    if (default != redirectUrl)
-                    {
-                        redirectUrl = SetRedirectParameters(authorization, redirectUrl);
-                        return onSuccess(redirectUrl);
-                    }
-                }
+                var (decided, result) = ReturnAddress.Check<(bool, TResult)>(authorization.LocationAuthenticationReturn, request,
+                    allowed => (true, onSuccess(SetRedirectParameters(authorization, allowed))),
+                    (notAllowed, why) => (true, onInvalidParameter(Authorization.LocationAuthorizationReturnPropertyName, why)),
+                    () => (false, default(TResult)));
+                if (decided)
+                    return result;
             }
 
             if (null != authParams && authParams.ContainsKey(EastFive.Api.Azure.AzureApplication.ParameterRedirectUrl))
@@ -133,6 +132,9 @@ namespace EastFive.Azure.Auth
                 var redirectUriString = authParams[EastFive.Api.Azure.AzureApplication.ParameterRedirectUrl];
                 if (!Uri.TryCreate(redirectUriString, UriKind.Absolute, out redirectUri))
                     return onInvalidParameter("REDIRECT", $"BAD URL in redirect call:{redirectUriString}");
+                if (!ReturnAddress.IsHostAllowed(redirectUri, request.RequestUri, ReturnAddress.ConfiguredHosts()))
+                    return onInvalidParameter(EastFive.Api.Azure.AzureApplication.ParameterRedirectUrl,
+                        ReturnAddress.NotAllowedReason(redirectUri));
                 var redirectUrl = SetRedirectParameters(authorization, redirectUri);
                 return onSuccess(redirectUrl);
             }
@@ -140,7 +142,8 @@ namespace EastFive.Azure.Auth
             return await EastFive.Azure.Auth.SessionServerConfiguration.WithLandingPage(
                 (redirectUriLandingPage) =>
                 {
-                    var redirectUrl = SetRedirectParameters(authorization, redirectUriLandingPage);
+                    var landingPage = ReturnAddress.ResolveLandingPage(redirectUriLandingPage, request.RequestUri);
+                    var redirectUrl = SetRedirectParameters(authorization, landingPage);
                     return onSuccess(redirectUrl);
                 },
                 (why) => onFailure(why)).AsTask();

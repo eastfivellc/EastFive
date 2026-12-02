@@ -186,13 +186,17 @@ namespace EastFive.Azure.Auth
                 Uri locationAuthenticationReturn,
 
                 [Resource]Authorization authorization,
-                IApplication application, IProvideUrl urlHelper,
+                IApplication application, IProvideUrl urlHelper, IHttpRequest request,
             CreatedBodyResponse<Authorization> onCreated,
             AlreadyExistsResponse onAlreadyExists,
-            ReferencedDocumentDoesNotExistsResponse<Method> onAuthenticationDoesNotExist)
+            ReferencedDocumentDoesNotExistsResponse<Method> onAuthenticationDoesNotExist,
+            BadRequestResponse onReturnAddressNotAllowed)
         {
             authorization.accountIdMaybe = default;
             authorization.authorized = false;
+
+            if (!ReturnAddress.IsAcceptable(locationAuthenticationReturn, request, out var notAllowed))
+                return onReturnAddressNotAllowed().AddReason(notAllowed);
 
             return await await Auth.Method.ById(method, application,
                 async (method) =>
@@ -216,11 +220,16 @@ namespace EastFive.Azure.Auth
                 [UpdateId(Name = AuthorizationIdPropertyName)]IRef<Authorization> authorizationRef,
                 [Property(Name = LocationLogoutReturnPropertyName)]Uri locationLogoutReturn,
                 EastFive.Azure.Auth.SessionTokenMaybe securityMaybe,
+                IHttpRequest request,
             NoContentResponse onUpdated,
             GeneralConflictResponse onInvalidAuthorization,
             NotFoundResponse onNotFound,
-            UnauthorizedResponse onUnauthorized)
+            UnauthorizedResponse onUnauthorized,
+            BadRequestResponse onReturnAddressNotAllowed)
         {
+            if (!ReturnAddress.IsAcceptable(locationLogoutReturn, request, out var notAllowed))
+                return onReturnAddressNotAllowed().AddReason(notAllowed);
+
             return await authorizationRef.StorageUpdateAsync(
                 async (authorization, saveAsync) =>
                 {

@@ -425,7 +425,7 @@ namespace EastFive.Api.Azure
             if (!(authorizationProvider is IProvideRedirection))
                 return await await ComputeRedirectAsync(accountIdMaybe, authParams, 
                         method, authorization, endpoints,
-                        authorizationProvider,
+                        authorizationProvider, request,
                     (fullUri) => finishUrlAsync(fullUri),
                     onInvalidParameter.AsAsyncFunc(),
                     onFailure.AsAsyncFunc());
@@ -438,7 +438,7 @@ namespace EastFive.Api.Azure
                 (redirectUri, kvps) => finishUrlAsync(redirectUri, kvps, SetRedirectParameters),
                 async () => await await ComputeRedirectAsync(accountIdMaybe, authParams,
                         method, authorization, endpoints,
-                        authorizationProvider,
+                        authorizationProvider, request,
                     (fullUri) => finishUrlAsync(fullUri),
                     onInvalidParameter.AsAsyncFunc(),
                     onFailure.AsAsyncFunc()),
@@ -471,53 +471,17 @@ namespace EastFive.Api.Azure
                     });
         }
 
-        private async Task<TResult> ComputeRedirectAsync<TResult>(
+        private Task<TResult> ComputeRedirectAsync<TResult>(
                 Guid? accountIdMaybe, IDictionary<string, string> authParams,
                 EastFive.Azure.Auth.Method method,
                 EastFive.Azure.Auth.Authorization authorization, IInvokeApplication endpoints,
-                IProvideAuthorization authorizationProvider,
+                IProvideAuthorization authorizationProvider, IHttpRequest request,
             Func<Uri, TResult> onSuccess,
             Func<string, string, TResult> onInvalidParameter,
             Func<string, TResult> onFailure)
-        {
-            if (!authorization.LocationAuthenticationReturn.IsDefaultOrNull())
-            {
-                if (authorization.LocationAuthenticationReturn.IsAbsoluteUri)
-                {
-                    var redirectUrl = SetRedirectParameters(authorization, authorization.LocationAuthenticationReturn);
-                    return onSuccess(redirectUrl);
-                }
-                else
-                {
-                    var redirectUrl = EastFive.Azure.Auth.SessionServerConfiguration.WithLandingPage(
-                        (landingPage) => new Uri(landingPage, authorization.LocationAuthenticationReturn),
-                        (why) => default(Uri));
-                    if (default != redirectUrl)
-                    {
-                        redirectUrl = SetRedirectParameters(authorization, redirectUrl);
-                        return onSuccess(redirectUrl);
-                    }
-                }
-            }
-
-            if (null != authParams && authParams.ContainsKey(ParameterRedirectUrl))
-            {
-                Uri redirectUri;
-                var redirectUriString = authParams[ParameterRedirectUrl];
-                if (!Uri.TryCreate(redirectUriString, UriKind.Absolute, out redirectUri))
-                    return onInvalidParameter("REDIRECT", $"BAD URL in redirect call:{redirectUriString}");
-                var redirectUrl = SetRedirectParameters(authorization, redirectUri);
-                return onSuccess(redirectUrl);
-            }
-
-            return await EastFive.Azure.Auth.SessionServerConfiguration.WithLandingPage(
-                (redirectUriLandingPage) =>
-                {
-                    var redirectUrl = SetRedirectParameters(authorization, redirectUriLandingPage);
-                    return onSuccess(redirectUrl);
-                },
-                (why) => onFailure(why)).AsTask();
-        }
+            => EastFive.Azure.Auth.AuthApplicationRedirection.ComputeRedirectAsync(accountIdMaybe, authParams,
+                    method, authorization, endpoints, authorizationProvider, request,
+                onSuccess, onInvalidParameter, onFailure);
 
         protected Uri SetRedirectParameters(EastFive.Azure.Auth.Authorization authorization, Uri redirectUri)
         {
