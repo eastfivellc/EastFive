@@ -98,7 +98,7 @@ public class RejectionRedirectTests
 
     /// <summary>
     /// A caller that did not opt in (one that creates a session on any redirect, such as
-    /// Authorization.AuthenticateWithSessionAsync) must get the failure, even when the provider
+    /// Authorization.ReplayAsync) must get the failure, even when the provider
     /// would redirect: a refusal must never reach a success continuation.
     /// </summary>
     [Fact]

@@ -153,38 +153,22 @@ namespace EastFive.Azure.Auth
                 (why) =>onFailure(why).AsTask());
         }
 
-        // Single-logout callback. The SP metadata advertises the SLO service with the
-        // HTTP-Redirect binding (GET). Single [HttpAction] only: stacking [HttpPost]
-        // alongside it also registered this method on the plain ACS route and made
-        // every POST /auth/SAMLRedirect ambiguous with PostAsync.
+        // SAML logout is not supported, and this action answers 404 for every request. Sign-ins
+        // complete only through the callbacks above. The SP metadata does not advertise a
+        // single-logout service.
+        //
+        // The route stays, so /logout/{tag} still lands here instead of falling through to the
+        // sign-in callbacks. `tag` is unused, but its file-name binding is what gives the route
+        // its trailing /{tag} segment. Single [HttpAction] only: stacking [HttpPost] alongside it
+        // also registered this method on the plain ACS route and made every
+        // POST /auth/SAMLRedirect ambiguous with PostAsync.
         [HttpAction("logout", MatchAllParameters = false)]
-        [Unsecured("SAML logout endpoint - receives logout requests/responses, no bearer token available during callback")]
-        public static async Task<IHttpResponse> LogoutAsync(
+        [Unsecured("SAML logout endpoint - not supported, answers 404 without reading the request")]
+        public static IHttpResponse LogoutAsync(
                 [QueryParameter(Name = "tag", CheckFileName = true)]string tag,
-                [PropertyOptional(Name = SamlResponseParameter)]Property<string> samlResponseMaybe,
-                [PropertyOptional(Name = RelayStateParameter)]Property<string> relayStateMaybe,
-                IAzureApplication application, IProvideUrl urlHelper,
-                IHttpRequest request, IInvokeApplication endpoints,
-            RedirectResponse onRedirectResponse,
-            ServiceUnavailableResponse onNoServiceResponse,
-            BadRequestResponse onBadCredentials,
-            GeneralConflictResponse onFailure)
+            NotFoundResponse onNotSupported)
         {
-            var parameters = request.RequestUri.ParseQuery();
-            if (samlResponseMaybe.specified)
-                parameters[SamlResponseParameter] = samlResponseMaybe.value;
-            if (relayStateMaybe.specified)
-                parameters[RelayStateParameter] = relayStateMaybe.value;
-
-            var method = EastFive.Azure.Auth.Method.ByMethodName(
-                SAMLProvider.IntegrationName, application);
-
-            return await EastFive.Azure.Auth.Redirection.ProcessRequestAsync(method, parameters,
-                    application, request, endpoints, urlHelper,
-                (redirect, accountIdMaybe) => onRedirectResponse(redirect),
-                (why) => onBadCredentials().AddReason($"Bad credentials:{why}"),
-                (why) => onNoServiceResponse().AddReason(why),
-                (why) => onFailure(why));
+            return onNotSupported().AddReason("SAML logout is not supported.");
         }
     }
 }

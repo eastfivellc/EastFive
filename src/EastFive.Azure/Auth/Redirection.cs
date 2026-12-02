@@ -236,7 +236,7 @@ namespace EastFive.Azure.Auth
         /// <paramref name="onRejectionRedirect"/> (<see cref="ProcessRequestAsync"/>); then the
         /// provider may send the person back to the app (<see cref="RejectionRedirect"/>).
         /// Every other caller, including those that create a session on any redirect
-        /// (<c>Authorization.AuthenticateWithSessionAsync</c>), always gets
+        /// (<c>Authorization.ReplayAsync</c>), always gets
         /// <paramref name="onGeneralFailure"/>, so a refusal can never reach their success path.
         /// </summary>
         public static TResult Refused<TResult>(Authorization authorization, string why,

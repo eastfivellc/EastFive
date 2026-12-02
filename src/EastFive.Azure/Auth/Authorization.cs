@@ -207,100 +207,6 @@ namespace EastFive.Azure.Auth
                 () => onAuthenticationDoesNotExist().AsTask());
         }
 
-        [Api.HttpPost]
-        [Unsecured("OAuth callback endpoint - completes authorization with third-party provider parameters, no bearer token used in OAuth callback flows")]
-        public async static Task<IHttpResponse> CreateAuthorizedAsync(
-                [UpdateId(Name = AuthorizationIdPropertyName)]IRef<Authorization> authorizationRef,
-                [Property(Name = MethodPropertyName)]IRef<Method> methodRef,
-                [Property(Name = ParametersPropertyName)]IDictionary<string, string> parameters,
-                [Resource]Authorization authorization,
-                IApplication application, IProvideUrl urlHelper,
-                IInvokeApplication endpoints,
-                IHttpRequest request,
-            CreatedResponse onCreated,
-            AlreadyExistsResponse onAlreadyExists,
-            ForbiddenResponse onAuthorizationFailed,
-            ServiceUnavailableResponse onServericeUnavailable,
-            ForbiddenResponse onInvalidMethod)
-        {
-            authorization.accountIdMaybe = default;
-            authorization.authorized = false;
-            return await await Auth.Method.ById(methodRef, application,
-                (method) =>
-                {
-                    var paramsUpdated = parameters;
-                        //.Append(
-                        //    authorizationRef.id.ToString().PairWithKey("state"))
-                        //.ToDictionary();
-
-                    return Redirection.AuthenticationAsync(
-                            method,
-                            paramsUpdated,
-                            application, request, endpoints, request.RequestUri,
-                            authorizationRef.Optional(),
-                        (redirect, accountIdMaybe, discardModifier) => onCreated(),
-                        () => onAuthorizationFailed().AddReason("Authorization was not found"), // Bad credentials
-                        why => onServericeUnavailable().AddReason(why),
-                        why => onAuthorizationFailed().AddReason(why));
-                },
-                () => onInvalidMethod().AddReason("The method was not found.").AsTask());
-        }
-
-        [WorkflowStep(
-            FlowName = Workflows.PasswordLoginCreateAccount.FlowName,
-            Version = Workflows.PasswordLoginCreateAccount.Version,
-            Step = 4.0,
-            StepName = "Trade Authorization ID for Session")]
-        [Api.HttpPost]
-        [Unsecured("Session creation endpoint - exchanges authorization for session token, no bearer token required before session is created")]
-        public async static Task<IHttpResponse> CreateAuthorizedAsync(
-                [WorkflowNewId]
-                [QueryParameter(Name = "session")]
-                IRef<Session> sessionRef,
-
-                [WorkflowParameterFromVariable(
-                    Value = Workflows.PasswordLoginCreateAccount.Variables.Authorization)]
-                [UpdateId(Name = AuthorizationIdPropertyName)]
-                IRef<Authorization> authorizationRef,
-
-                [WorkflowParameter(Value = "80a7de99-1307-9633-a7b8-ed70578ac6ae")]
-                [Property(Name = MethodPropertyName)]
-                IRef<Method> methodRef,
-
-                [WorkflowObjectParameter(
-                    Key0 = "state", Value0 = "{{InternalAuthState}}",
-                    Key1 = "token", Value1 = "{{InternalAuthToken}}")]
-                [Property(Name = ParametersPropertyName)]
-                IDictionary<string, string> parameters,
-
-                Api.Azure.AzureApplication application,
-                IInvokeApplication endpoints,
-                IHttpRequest request,
-            [WorkflowVariable(Workflows.PasswordLoginCreateAccount.Variables.AccountId, PropertyName =  Session.AccountPropertyName)]
-            CreatedBodyResponse<Session> onCreated,
-
-            AlreadyExistsResponse onAlreadyExists,
-            ForbiddenResponse onAuthorizationFailed,
-            ServiceUnavailableResponse onServiceUnavailable,
-            ForbiddenResponse onInvalidMethod,
-            GeneralConflictResponse onFailure)
-        {
-            return await AuthenticateWithSessionAsync(authorizationRef, sessionRef,
-                methodRef, parameters,
-                application, endpoints, request,
-                onAuthorized: (sessionCreated, redirect) =>
-                {
-                    var response = onCreated(sessionCreated, contentType: "application/json");
-                    response.SetLocation(redirect);
-                    return response;
-                },
-                onAuthorizationDoesNotExist: () => onAuthorizationFailed()
-                    .AddReason("Authorization does not exists"),
-                onServiceUnavailable: (why) => onServiceUnavailable().AddReason(why),
-                onInvalidMethod: (why) => onInvalidMethod().AddReason(why),
-                onAuthorizationFailed: why => onAuthorizationFailed().AddReason(why));
-        }
-
         #endregion
 
         #region PATCH
@@ -337,48 +243,6 @@ namespace EastFive.Azure.Auth
                     return onUpdated();
                 },
                 () => onNotFound());
-        }
-        
-        [Api.HttpPatch]
-        [Unsecured("Session authorization endpoint - authorizes session with authentication parameters, no bearer token required before session is authorized")]
-        public async static Task<IHttpResponse> AuthorizeAsync(
-                [QueryParameter(Name = "session")]
-                IRef<Session> sessionRef,
-
-                [UpdateId(Name = AuthorizationIdPropertyName)]
-                IRef<Authorization> authorizationRef,
-
-                [Property(Name = ParametersPropertyName)]
-                IDictionary<string, string> parameters,
-
-                Api.Azure.AzureApplication application,
-                IInvokeApplication endpoints,
-                IHttpRequest request,
-            CreatedBodyResponse<Session> onCreated,
-            NotFoundResponse onAuthorizationDoesNotExist,
-            ForbiddenResponse onAuthorizationFailed,
-            ServiceUnavailableResponse onServiceUnavailable,
-            ForbiddenResponse onInvalidMethod,
-            GeneralConflictResponse onFailure)
-        {
-            return await await authorizationRef.StorageGetAsync(
-                (authorization) =>
-                {
-                    return AuthenticateWithSessionAsync(authorizationRef, sessionRef,
-                            authorization.Method, parameters,
-                            application, endpoints, request,
-                        onAuthorized: (sessionCreated, redirect) =>
-                        {
-                            var response = onCreated(sessionCreated, contentType: "application/json");
-                            response.SetLocation(redirect);
-                            return response;
-                        },
-                        onAuthorizationDoesNotExist: () => onAuthorizationDoesNotExist(),
-                        onServiceUnavailable: (why) => onServiceUnavailable().AddReason(why),
-                        onInvalidMethod: (why) => onInvalidMethod().AddReason(why),
-                        onAuthorizationFailed: why => onAuthorizationFailed().AddReason(why));
-                },
-                () => onAuthorizationDoesNotExist().AsTask());
         }
 
         #endregion
@@ -519,51 +383,6 @@ namespace EastFive.Azure.Auth
         #endregion
 
         #endregion
-
-        private static async Task<TResult> AuthenticateWithSessionAsync<TResult>(
-                IRef<Authorization> authorizationRef, IRef<Session> sessionRef,
-                IRef<Method> methodRef,
-                IDictionary<string, string> parameters,
-                Api.Azure.AzureApplication application,
-                IInvokeApplication endpoints,
-                IHttpRequest request,
-            Func<Session, Uri, TResult> onAuthorized,
-            Func<TResult> onAuthorizationDoesNotExist,
-            Func<string, TResult> onServiceUnavailable,
-            Func<string, TResult> onInvalidMethod,
-            Func<string, TResult> onAuthorizationFailed)
-        {
-            return await await Auth.Method.ById(methodRef, application,
-                async (method) =>
-                {
-                    var paramsUpdated = parameters
-                            .Where(kvp => kvp.Key == "state")
-                            .Any()?
-                        parameters
-                        :
-                        parameters
-                            .Append(authorizationRef.id.ToString().PairWithKey("state"))
-                            .ToDictionary();
-
-                    return await await Redirection.AuthenticationAsync(
-                            method,
-                            paramsUpdated,
-                            application, request,
-                            endpoints,
-                            request.RequestUri,
-                            authorizationRef.Optional(),
-                        async (redirect, accountIdMaybe, modifier) =>
-                        {
-                            var session = await Session.CreateAsync(application,
-                                authorizationRef.Optional(), sessionRef.Optional());
-                            return onAuthorized(session, redirect);
-                        },
-                        () => onAuthorizationDoesNotExist().AsTask(),
-                        onCouldNotConnect:why => onServiceUnavailable(why).AsTask(),
-                        onGeneralFailure:why => onAuthorizationFailed(why).AsTask());
-                },
-                () => onInvalidMethod("The method was not found.").AsTask());
-        }
 
         public async Task<TResult> ParseCredentailParameters<TResult>(
                 IApplication application,
