@@ -227,16 +227,23 @@ namespace EastFive.Azure.Login
 
             ContentTypeResponse<string> onHeldup,
             NotFoundResponse onNotFound,
-            GeneralConflictResponse onInvalidPassword)
+            GeneralConflictResponse onInvalidPassword,
+            ForbiddenResponse onOtherBrowser)
         {
             return await authenticationRef.StorageUpdateAsync(
                 async (authentication, saveAsync) =>
                 {
+                    // Before anything is saved: an identity saved here can be redeemed by whoever
+                    // completes the callback, so only the browser that started the sign-in may save one.
+                    if (await RefusedForBrowserAsync(authentication, httpRequest))
+                        return onOtherBrowser();
                     return await await CheckCredentialsAsync(userIdentification, password,
                         async (account) =>
                         {
                             authentication.userIdentification = userIdentification;
                             authentication.authenticated = DateTime.UtcNow;
+                            // Only this response carries it: the redemption requires it.
+                            authentication.token = SecureGuid.Generate().ToString("N");
                             await saveAsync(authentication);
                             var authorizationUrl = new Uri(httpRequest.RequestUri, $"/api/LoginRedirection?state={authentication.authenticationRef.id}&token={authentication.token}");
 
@@ -258,6 +265,21 @@ namespace EastFive.Azure.Login
                         why => onInvalidPassword(why).AsTask());
                 },
                 () => onNotFound());
+        }
+
+        /// <summary>
+        /// Whether the form must refuse: its sign-in is bound to another browser
+        /// (<see cref="SignInBrowserBinding.CheckBound"/>) and enforcement is on. A form with no
+        /// sign-in behind it has nothing to check here; its callback is judged as unbound.
+        /// </summary>
+        private static Task<bool> RefusedForBrowserAsync(Authentication authentication, IHttpRequest request)
+        {
+            if (!authentication.authorizationMaybe.HasValue)
+                return Task.FromResult(false);
+            return authentication.authorizationMaybe.Ref.StorageGetAsync(
+                authorization => SignInBrowserBinding.Report(
+                    SignInBrowserBinding.CheckBound(authorization, request), CredentialProvider.IntegrationName),
+                () => false);
         }
 
         public static Task<TResult> CheckCredentialsAsync<TResult>(

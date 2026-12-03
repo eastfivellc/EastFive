@@ -15,9 +15,17 @@ using System.Threading.Tasks;
 
 namespace EastFive.Azure.Login
 {
-    public class CredentialProvider : IProvideLogin, Auth.IProvideSession, IProvideLoginManagement
+    public class CredentialProvider : IProvideLogin, Auth.IProvideSession, IProvideLoginManagement,
+        Auth.IBindSignInToBrowser
     {
         public const string IntegrationName = "Login";
+
+        /// <summary>
+        /// Every sign-in finishes in the browser that started it (<see cref="Auth.SignInBrowserBinding"/>):
+        /// the login page is the provider link, so another browser could otherwise open a sign-in
+        /// someone else started and complete it with its own password.
+        /// </summary>
+        public bool RequiresBrowser(Auth.Authorization authorization) => true;
         public virtual string Method => IntegrationName;
         public Guid Id => System.Text.Encoding.UTF8.GetBytes(Method).MD5HashGuid();
 
@@ -92,6 +100,9 @@ namespace EastFive.Azure.Login
                             };
                             if (!authentication.authenticated.HasValue)
                                 return onUnauthenticated(default(Guid?), extraParams);
+                            // Only the form submission that saved this identity got its token.
+                            if (!TokenMatches(accessToken, authentication.token))
+                                return onInvalidCredentials("The sign-in's token does not match.");
 
                             return onSuccess(extraParams);
                         },
@@ -106,7 +117,13 @@ namespace EastFive.Azure.Login
             }
         }
 
-        public TResult ParseCredentailParameters<TResult>(IDictionary<string, string> tokenParameters,
+        private static bool TokenMatches(string presented, string stored) =>
+            !string.IsNullOrEmpty(stored) && !string.IsNullOrEmpty(presented)
+                && System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                    System.Text.Encoding.UTF8.GetBytes(presented),
+                    System.Text.Encoding.UTF8.GetBytes(stored));
+
+                public TResult ParseCredentailParameters<TResult>(IDictionary<string, string> tokenParameters,
             Func<string, IRefOptional<Authorization>, TResult> onSuccess,
             Func<string, TResult> onFailure)
         {

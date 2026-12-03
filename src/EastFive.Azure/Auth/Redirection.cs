@@ -125,18 +125,9 @@ namespace EastFive.Azure.Auth
                     {
                         if (!checkSignInBrowser)
                             return false;
-                        var browser = SignInBrowserBinding.Check(authorization, loginProvider, request);
-                        if (!SignInBrowserBinding.Refuses(browser))
-                            return false;
-                        var enforced = SignInBrowserBinding.Enforced();
-                        telemetry.TrackEvent(SignInBrowserBinding.TelemetryEventName,
-                            new Dictionary<string, string>
-                            {
-                                ["outcome"] = browser.ToString(),
-                                ["method"] = authentication.name,
-                                ["enforced"] = enforced.ToString(),
-                            });
-                        return enforced;
+                        return SignInBrowserBinding.Report(
+                            SignInBrowserBinding.Check(authorization, loginProvider, request),
+                            authentication.name);
                     }
 
                     #region Handle case where there was a direct link or a POST
