@@ -110,6 +110,15 @@ namespace EastFive.Azure.Auth
         {
             if (loginProvider is not IBindSignInToBrowser binding || !binding.RequiresBrowser(authorization))
                 return Outcome.NotRequired;
+            return CheckBound(authorization, request);
+        }
+
+        /// <summary>
+        /// Whether <paramref name="request"/> comes from the browser bound to <paramref name="authorization"/>,
+        /// for a step that always requires it (the password form, before it saves an identity).
+        /// </summary>
+        public static Outcome CheckBound(Authorization authorization, IHttpRequest request)
+        {
             if (string.IsNullOrEmpty(authorization.browserBinding))
                 return Outcome.Unbound;
             if (!TryReadCookie(request, CookieName(authorization.id), out var secret))
@@ -119,6 +128,25 @@ namespace EastFive.Azure.Auth
 
         public static bool Refuses(Outcome outcome) =>
             outcome is Outcome.Unbound or Outcome.Missing or Outcome.Mismatched;
+
+        /// <summary>
+        /// Logs an outcome that refuses (telemetry <see cref="TelemetryEventName"/>) and answers whether
+        /// to act on it: only once <see cref="Enforced"/>. False for an outcome that does not refuse.
+        /// </summary>
+        public static bool Report(Outcome outcome, string methodName)
+        {
+            if (!Refuses(outcome))
+                return false;
+            var enforced = Enforced();
+            EastFive.Azure.Monitoring.TelemetryExtensions.LoadTelemetryClient().TrackEvent(TelemetryEventName,
+                new Dictionary<string, string>
+                {
+                    ["outcome"] = outcome.ToString(),
+                    ["method"] = methodName,
+                    ["enforced"] = enforced.ToString(),
+                });
+            return enforced;
+        }
 
         public static bool Enforced() =>
             Configured.Get<SessionServerConfiguration, bool>(config => config.EnforceSignInBrowser, _ => false);

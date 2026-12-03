@@ -100,6 +100,9 @@ namespace EastFive.Azure.Login
                             };
                             if (!authentication.authenticated.HasValue)
                                 return onUnauthenticated(default(Guid?), extraParams);
+                            // Only the form submission that saved this identity got its token.
+                            if (!TokenMatches(accessToken, authentication.token))
+                                return onInvalidCredentials("The sign-in's token does not match.");
 
                             return onSuccess(extraParams);
                         },
@@ -114,7 +117,13 @@ namespace EastFive.Azure.Login
             }
         }
 
-        public TResult ParseCredentailParameters<TResult>(IDictionary<string, string> tokenParameters,
+        private static bool TokenMatches(string presented, string stored) =>
+            !string.IsNullOrEmpty(stored) && !string.IsNullOrEmpty(presented)
+                && System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                    System.Text.Encoding.UTF8.GetBytes(presented),
+                    System.Text.Encoding.UTF8.GetBytes(stored));
+
+                public TResult ParseCredentailParameters<TResult>(IDictionary<string, string> tokenParameters,
             Func<string, IRefOptional<Authorization>, TResult> onSuccess,
             Func<string, TResult> onFailure)
         {
