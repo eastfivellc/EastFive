@@ -13,6 +13,7 @@ namespace EastFive.Azure.Auth
     {
         public const string AllowedReturnHostsKey = "EastFive.Azure.Auth.AllowedReturnHosts";
         public const string DebugLoginKey = "EastFive.Azure.Auth.DebugLogin";
+        public const string EnforceSignInBrowserKey = "EastFive.Azure.Auth.EnforceSignInBrowser";
         public const string LandingPageKey = "EastFive.Security.SessionServer.RouteDefinitions.LandingPage";
         public const string PauseRedirectionsKey = "EastFive.Azure.Auth.PauseRedirections";
         public const string RedirectionsKey = "EastFive.Azure.Auth.Redirections";
@@ -35,6 +36,11 @@ namespace EastFive.Azure.Auth
             Label = "Allowed return hosts",
             Description = "Comma-separated host names a sign-in may return to, besides the host the request came in on. Any port; \"localhost\" allows every local port.")]
         public string? AllowedReturnHosts { get; set; }
+
+        [ConfigurationMember(EnforceSignInBrowserKey, Kind = ConfigurationMemberKind.Defaulted, Default = "false",
+            Label = "Enforce sign-in browser",
+            Description = "Refuse a provider callback that does not come from the browser that started the sign-in (see SignInBrowserBinding). Off: such callbacks are logged and completed.")]
+        public bool EnforceSignInBrowser { get; set; }
 
         [ConfigurationMember(PauseRedirectionsKey, Kind = ConfigurationMemberKind.Defaulted, Default = "false",
             Label = "Pause logins", Description = "Refuse every login with a 'logins are paused' message.")]

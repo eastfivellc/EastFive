@@ -144,13 +144,15 @@ namespace EastFive.Azure.Auth
                             .RequestUri,
                         Method = methodRef,
                     };
+                    // The browser that starts the sign-in is the one that may finish it.
+                    var browserSecret = SignInBrowserBinding.Bind(ref authorization);
 
                     return await await authorization.StorageCreateAsync(
                         async (discard) =>
                         {
                             var redir = await method.GetLoginUrlAsync(
                                 application, urlHelper, authRef.id);
-                            return onLaunched(redir);
+                            return onLaunched(redir).SetCookie(authRef.id, browserSecret);
                         });
                 },
                 () => onInvalidMethod().AsTask());
