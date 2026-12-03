@@ -37,7 +37,7 @@ using EastFive.Azure.Login;
 namespace EastFive.Azure.Auth.Microsoft
 {
     [IntegrationName(MicrosoftProvider.IntegrationName)]
-    public class MicrosoftProvider : IProvideLogin, IProvideSession, IProvideClaims
+    public class MicrosoftProvider : IProvideLogin, IProvideSession, IProvideClaims, IProvideStoredParameters
     {
         public const string IntegrationName = "Microsoft";
 
@@ -342,6 +342,17 @@ namespace EastFive.Azure.Auth.Microsoft
         {
             return default(Uri);
         }
+
+        #endregion
+
+        #region IProvideStoredParameters
+
+        /// <summary>
+        /// The sign-in's claims (<c>sub</c>, email, names) are kept; the tokens and the authorization
+        /// code are not. Nothing reads them back: the subject and claims are stored beside them.
+        /// </summary>
+        public IDictionary<string, string> SelectStoredParameters(IDictionary<string, string> redemptionParameters)
+            => redemptionParameters.WithoutOAuthCredentials();
 
         #endregion
 

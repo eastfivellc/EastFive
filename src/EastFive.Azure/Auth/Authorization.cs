@@ -186,13 +186,20 @@ namespace EastFive.Azure.Auth
                 Uri locationAuthenticationReturn,
 
                 [Resource]Authorization authorization,
-                IApplication application, IProvideUrl urlHelper,
+                IApplication application, IProvideUrl urlHelper, IHttpRequest request,
             CreatedBodyResponse<Authorization> onCreated,
             AlreadyExistsResponse onAlreadyExists,
-            ReferencedDocumentDoesNotExistsResponse<Method> onAuthenticationDoesNotExist)
+            ReferencedDocumentDoesNotExistsResponse<Method> onAuthenticationDoesNotExist,
+            BadRequestResponse onReturnAddressNotAllowed)
         {
             authorization.accountIdMaybe = default;
             authorization.authorized = false;
+
+            // The resource is what is stored, so its return addresses are the ones checked.
+            if (!ReturnAddress.IsAcceptable(authorization.LocationAuthenticationReturn, request, out var notAllowed))
+                return onReturnAddressNotAllowed().AddReason(notAllowed);
+            if (!ReturnAddress.IsAcceptable(authorization.LocationLogoutReturn, request, out var logoutNotAllowed))
+                return onReturnAddressNotAllowed().AddReason(logoutNotAllowed);
 
             return await await Auth.Method.ById(method, application,
                 async (method) =>
@@ -216,11 +223,16 @@ namespace EastFive.Azure.Auth
                 [UpdateId(Name = AuthorizationIdPropertyName)]IRef<Authorization> authorizationRef,
                 [Property(Name = LocationLogoutReturnPropertyName)]Uri locationLogoutReturn,
                 EastFive.Azure.Auth.SessionTokenMaybe securityMaybe,
+                IHttpRequest request,
             NoContentResponse onUpdated,
             GeneralConflictResponse onInvalidAuthorization,
             NotFoundResponse onNotFound,
-            UnauthorizedResponse onUnauthorized)
+            UnauthorizedResponse onUnauthorized,
+            BadRequestResponse onReturnAddressNotAllowed)
         {
+            if (!ReturnAddress.IsAcceptable(locationLogoutReturn, request, out var notAllowed))
+                return onReturnAddressNotAllowed().AddReason(notAllowed);
+
             return await authorizationRef.StorageUpdateAsync(
                 async (authorization, saveAsync) =>
                 {

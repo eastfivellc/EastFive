@@ -11,6 +11,7 @@ namespace EastFive.Azure.Auth
         Description = "How long sessions last, where logins land, and how login redirections behave.", Scope = ConfigurationScope.Environment)]
     public sealed class SessionServerConfiguration : IProvideConfiguration
     {
+        public const string AllowedReturnHostsKey = "EastFive.Azure.Auth.AllowedReturnHosts";
         public const string DebugLoginKey = "EastFive.Azure.Auth.DebugLogin";
         public const string LandingPageKey = "EastFive.Security.SessionServer.RouteDefinitions.LandingPage";
         public const string PauseRedirectionsKey = "EastFive.Azure.Auth.PauseRedirections";
@@ -29,6 +30,11 @@ namespace EastFive.Azure.Auth
         [ConfigurationMember(LandingPageKey, Kind = ConfigurationMemberKind.Optional,
             Label = "Landing page", Description = "Where a completed login lands when the request names no return address.")]
         public string? LandingPage { get; set; }
+
+        [ConfigurationMember(AllowedReturnHostsKey, Kind = ConfigurationMemberKind.Optional,
+            Label = "Allowed return hosts",
+            Description = "Comma-separated host names a sign-in may return to, besides the host the request came in on. Any port; \"localhost\" allows every local port.")]
+        public string? AllowedReturnHosts { get; set; }
 
         [ConfigurationMember(PauseRedirectionsKey, Kind = ConfigurationMemberKind.Defaulted, Default = "false",
             Label = "Pause logins", Description = "Refuse every login with a 'logins are paused' message.")]

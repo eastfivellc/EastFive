@@ -31,6 +31,9 @@ public static class TestConfiguration
 
     public const string SigningKeyName = "EastFiveTokens-SigningKey";
 
+    /// <summary>The allowed return hosts besides the request's own (<c>app.example.com</c> in the auth tests).</summary>
+    public const string AllowedReturnHosts = "allowed.example.com,localhost";
+
     public const string SearchEndPoint = "https://fake-search.test/";
     public const string SearchAdminApiKey = "fake-admin-key";
 
@@ -92,6 +95,8 @@ public static class TestConfiguration
             AccessTokenExpirationInMinutes.ToString());
         Set(EastFive.Azure.Auth.SessionServerConfiguration.TokenExpirationInMinutesKey,
             SessionTokenExpirationInMinutes.ToString());
+
+        Set(EastFive.Azure.Auth.SessionServerConfiguration.AllowedReturnHostsKey, AllowedReturnHosts);
 
         Set(EastFive.Azure.SearchConfiguration.EndPointKey, SearchEndPoint);
         Set("Secrets__AzureSearch-AdminApiKey", SearchAdminApiKey);
