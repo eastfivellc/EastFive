@@ -16,7 +16,7 @@ using System.Threading.Tasks;
 namespace EastFive.Azure.Login
 {
     public class CredentialProvider : IProvideLogin, Auth.IProvideSession, IProvideLoginManagement,
-        Auth.IBindSignInToBrowser
+        Auth.IBindSignInToBrowser, Auth.IProvideStoredParameters
     {
         public const string IntegrationName = "Login";
 
@@ -83,39 +83,64 @@ namespace EastFive.Azure.Login
                 return onInvalidCredentials($"Parameter with name [{CredentialProvider.stateKey}] was not provided");
             var stateLookup = tokenParameters[CredentialProvider.stateKey];
 
+            if (!Guid.TryParse(stateLookup, out var authenticationId))
+                return onInvalidCredentials($"`stateLookup` is not a valid {typeof(Authentication).FullName}");
+
             try
             {
-                return await Guid.Parse(stateLookup).AsRef<Authentication>().StorageGetAsync(
-                        authentication =>
+                // Checked and spent in one conditional write: of two redemptions of the same link,
+                // only one finds the token. The write returns the callback to run instead of running
+                // it: on a conflict the storage driver reruns this and keeps the rerun's answer, but
+                // lets the first attempt finish too, so a callback run in here could run twice.
+                var outcome = await authenticationId.AsRef<Authentication>().StorageUpdateAsync<Authentication, Func<TResult>>(
+                        async (authentication, saveAsync) =>
                         {
                             var subject = authentication.userIdentification;
                             var state = authentication.authorizationMaybe.GetIdMaybeNullSafe();
                             var extraParams = new Dictionary<string, string>
                             {
-                                //{  CredentialProvider.accessTokenKey, apiAccessToken },
-                                //{  CredentialProvider.refreshTokenKey, apiRefreshToken },
                                 {  CredentialProvider.accountIdKey, subject },
                                 {  CredentialProvider.stateKey, state.HasValue? state.Value.ToString() : null },
-                                //{  CredentialProvider.tokenKey, accessToken },
                             };
                             if (!authentication.authenticated.HasValue)
-                                return onUnauthenticated(default(Guid?), extraParams);
+                                return () => onUnauthenticated(default(Guid?), extraParams);
                             // Only the form submission that saved this identity got its token.
                             if (!TokenMatches(accessToken, authentication.token))
-                                return onInvalidCredentials("The sign-in's token does not match.");
+                                return () => onInvalidCredentials("The sign-in's token does not match.");
+                            if (AuthorizationRedemption.UtcNow - authentication.authenticated.Value > CallbackWindow)
+                                return () => onInvalidCredentials("The sign-in link has expired. Sign in again.");
 
-                            return onSuccess(extraParams);
+                            // Spent: the same link cannot sign in again.
+                            authentication.token = null;
+                            await saveAsync(authentication);
+                            return () => onSuccess(extraParams);
                         },
-                        () =>
-                        {
-                            return onInvalidCredentials($"`stateLookup` is not a valid {typeof(Authentication).FullName}");
-                        });
+                        () => () => onInvalidCredentials($"`stateLookup` is not a valid {typeof(Authentication).FullName}"));
+                return outcome();
             }
             catch (Exception ex)
             {
                 return onCouldNotConnect(ex.Message);
             }
         }
+
+        /// <summary>
+        /// How long after the password is accepted (<see cref="Authentication.authenticated"/>) its
+        /// sign-in link can be redeemed. The browser follows it within seconds.
+        /// </summary>
+        public static readonly TimeSpan CallbackWindow = TimeSpan.FromMinutes(5);
+
+        /// <summary>
+        /// The sign-in link's <c>token</c> and the full callback address (<c>referrer</c>) are not
+        /// stored with the sign-in. Approval and linking re-read only <c>account_id</c>.
+        /// </summary>
+        public IDictionary<string, string> SelectStoredParameters(IDictionary<string, string> redemptionParameters)
+            => (redemptionParameters ?? new Dictionary<string, string>())
+                .Where(parameter => !StoredLinkKeys.Contains(parameter.Key, StringComparer.OrdinalIgnoreCase))
+                .ToDictionary(parameter => parameter.Key, parameter => parameter.Value)
+                .WithoutOAuthCredentials();
+
+        private static readonly string[] StoredLinkKeys = new[] { tokenKey, referrerKey };
 
         private static bool TokenMatches(string presented, string stored) =>
             !string.IsNullOrEmpty(stored) && !string.IsNullOrEmpty(presented)

@@ -122,7 +122,7 @@ namespace EastFive.Azure.Login
                                 {
                                     authorizationRef = new Ref<Auth.Authorization>(Security.SecureGuid.Generate()),
                                     Method = method.authenticationId,
-                                    parameters = extraParams,
+                                    parameters = Auth.StoredParameters.ToStore(loginProvider, extraParams),
                                     authorized = true,
                                 };
 
