@@ -131,6 +131,19 @@ public class SignInBrowserBindingTests
     }
 
     /// <summary>
+    /// The username-and-password page is the provider link too: someone else's browser could open
+    /// a sign-in an attacker started and type their password into it, so it binds every sign-in.
+    /// </summary>
+    [Fact]
+    public void ThePasswordProvider_BindsEverySignIn()
+    {
+        var password = new EastFive.Azure.Login.CredentialProvider(Guid.NewGuid(), "secret");
+        var anySignIn = new Authorization { authorizationRef = Guid.NewGuid().AsRef<Authorization>() };
+
+        Assert.True(Assert.IsAssignableFrom<IBindSignInToBrowser>(password).RequiresBrowser(anySignIn));
+    }
+
+    /// <summary>
     /// A <c>__Host-</c> cookie: the browser refuses one set with a <c>Domain</c>, so a sibling
     /// subdomain cannot plant a sign-in's cookie for the API's host.
     /// </summary>

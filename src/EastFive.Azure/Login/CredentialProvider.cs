@@ -15,9 +15,17 @@ using System.Threading.Tasks;
 
 namespace EastFive.Azure.Login
 {
-    public class CredentialProvider : IProvideLogin, Auth.IProvideSession, IProvideLoginManagement
+    public class CredentialProvider : IProvideLogin, Auth.IProvideSession, IProvideLoginManagement,
+        Auth.IBindSignInToBrowser
     {
         public const string IntegrationName = "Login";
+
+        /// <summary>
+        /// Every sign-in finishes in the browser that started it (<see cref="Auth.SignInBrowserBinding"/>):
+        /// the login page is the provider link, so another browser could otherwise open a sign-in
+        /// someone else started and complete it with its own password.
+        /// </summary>
+        public bool RequiresBrowser(Auth.Authorization authorization) => true;
         public virtual string Method => IntegrationName;
         public Guid Id => System.Text.Encoding.UTF8.GetBytes(Method).MD5HashGuid();
 
