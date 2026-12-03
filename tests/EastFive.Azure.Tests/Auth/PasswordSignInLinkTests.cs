@@ -78,6 +78,33 @@ public class PasswordSignInLinkTests
         Assert.All(outcomes.Where(outcome => outcome != "success"), outcome => Assert.Equal("invalid", outcome));
     }
 
+    /// <summary>
+    /// The success callback is what starts a sign-in, so it must run once, not merely be the one
+    /// outcome returned: on a write conflict the storage driver reruns the update and keeps the
+    /// rerun's answer, but lets the first attempt finish too.
+    /// </summary>
+    [Fact]
+    public async Task TwoRedemptionsAtOnce_StartOnlyOneSignIn()
+    {
+        for (var round = 0; round < 10; round++)
+        {
+            var (authentication, token) = await SignedInAsync();
+            var started = 0;
+
+            await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+                new CredentialProvider(Guid.NewGuid(), "secret").RedeemTokenAsync(
+                    new Dictionary<string, string> { ["state"] = authentication.id.ToString(), ["token"] = token },
+                    parameters => { Interlocked.Increment(ref started); return "success"; },
+                    (id, parameters) => "unauthenticated",
+                    why => "invalid",
+                    why => "could-not-connect",
+                    why => "unspecified",
+                    why => "failure"))));
+
+            Assert.Equal(1, started);
+        }
+    }
+
     [Fact]
     public async Task SubmittingThePasswordAgain_AfterTheLinkIsSpent_GivesALinkThatWorks()
     {

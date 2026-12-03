@@ -89,8 +89,10 @@ namespace EastFive.Azure.Login
             try
             {
                 // Checked and spent in one conditional write: of two redemptions of the same link,
-                // only one finds the token.
-                return await authenticationId.AsRef<Authentication>().StorageUpdateAsync(
+                // only one finds the token. The write returns the callback to run instead of running
+                // it: on a conflict the storage driver reruns this and keeps the rerun's answer, but
+                // lets the first attempt finish too, so a callback run in here could run twice.
+                var outcome = await authenticationId.AsRef<Authentication>().StorageUpdateAsync<Authentication, Func<TResult>>(
                         async (authentication, saveAsync) =>
                         {
                             var subject = authentication.userIdentification;
@@ -101,22 +103,20 @@ namespace EastFive.Azure.Login
                                 {  CredentialProvider.stateKey, state.HasValue? state.Value.ToString() : null },
                             };
                             if (!authentication.authenticated.HasValue)
-                                return onUnauthenticated(default(Guid?), extraParams);
+                                return () => onUnauthenticated(default(Guid?), extraParams);
                             // Only the form submission that saved this identity got its token.
                             if (!TokenMatches(accessToken, authentication.token))
-                                return onInvalidCredentials("The sign-in's token does not match.");
+                                return () => onInvalidCredentials("The sign-in's token does not match.");
                             if (AuthorizationRedemption.UtcNow - authentication.authenticated.Value > CallbackWindow)
-                                return onInvalidCredentials("The sign-in link has expired. Sign in again.");
+                                return () => onInvalidCredentials("The sign-in link has expired. Sign in again.");
 
                             // Spent: the same link cannot sign in again.
                             authentication.token = null;
                             await saveAsync(authentication);
-                            return onSuccess(extraParams);
+                            return () => onSuccess(extraParams);
                         },
-                        () =>
-                        {
-                            return onInvalidCredentials($"`stateLookup` is not a valid {typeof(Authentication).FullName}");
-                        });
+                        () => () => onInvalidCredentials($"`stateLookup` is not a valid {typeof(Authentication).FullName}"));
+                return outcome();
             }
             catch (Exception ex)
             {
