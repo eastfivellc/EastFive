@@ -59,11 +59,15 @@ namespace EastFive.Azure.Auth
 
             var requestId = Guid.NewGuid();
             request.TryGetReferer(out Uri referer);
+            // The callback's record keeps what the sign-in itself may store, not its credentials.
+            var storedValues = await method.GetLoginProviderAsync(application,
+                (name, loginProvider) => StoredParameters.ToStore(loginProvider, values),
+                () => values);
             var redirection = new Redirection
             {
                 webDataRef = requestId.AsRef<Redirection>(),
                 method = method.authenticationId,
-                values = values,
+                values = storedValues,
                 redirectedFrom = referer,
             };
 
