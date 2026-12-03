@@ -130,6 +130,74 @@ public class SignInBrowserBindingTests
         Assert.True(Assert.IsAssignableFrom<IBindSignInToBrowser>(microsoft).RequiresBrowser(anySignIn));
     }
 
+    /// <summary>
+    /// A <c>__Host-</c> cookie: the browser refuses one set with a <c>Domain</c>, so a sibling
+    /// subdomain cannot plant a sign-in's cookie for the API's host.
+    /// </summary>
+    [Fact]
+    public async Task TheCookie_IsAHostOnlyCookie()
+    {
+        var (authorization, setCookie) = await StartAsync();
+
+        Assert.StartsWith("__Host-", SignInBrowserBinding.CookieName(authorization.id));
+        Assert.DoesNotContain(setCookie.Split(';'), part => part.Trim().StartsWith("domain=", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// The caller chooses an <c>XAuthorization</c> id. If another site could make the victim's
+    /// browser start one (a cross-site form POST), it would plant the cookie for an id it knows,
+    /// so a start the browser reports as cross-site binds nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("Sec-Fetch-Site", "cross-site")]
+    [InlineData("Sec-Fetch-Site", "same-site")]
+    [InlineData("Origin", "https://attacker.example")]
+    public async Task ACrossSiteStart_BindsNothing_AndItsCallbackIsRefused(string header, string value)
+    {
+        var authorizationId = Guid.NewGuid();
+        var response = await CallerParametersSignInTests.RouteAsync("POST", "/api/XAuthorization",
+            json: CreateBody(authorizationId),
+            headers: new Dictionary<string, string> { [header] = value });
+        Assert.True(response.StatusCode == HttpStatusCode.Created,
+            $"{(int)response.StatusCode} {response.ReasonPhrase}");
+
+        Assert.DoesNotContain(SetCookies(response), cookie => cookie.StartsWith(SignInBrowserBinding.CookiePrefix));
+        var stored = await StoredAsync(authorizationId.AsRef<Authorization>());
+        Assert.True(string.IsNullOrEmpty(stored.browserBinding), "A cross-site start was bound.");
+        var outcome = await WithEnforcementAsync(true,
+            () => CallbackAsync(authorizationId.AsRef<Authorization>(), cookie: null));
+        Assert.Equal(RefusedForBrowser, outcome);
+    }
+
+    [Theory]
+    [InlineData("Sec-Fetch-Site", "same-origin")]
+    [InlineData("Origin", "https://app.example.com")]
+    public async Task ASameOriginStart_Binds(string header, string value)
+    {
+        var authorizationId = Guid.NewGuid();
+        var response = await CallerParametersSignInTests.RouteAsync("POST", "/api/XAuthorization",
+            json: CreateBody(authorizationId),
+            headers: new Dictionary<string, string> { [header] = value });
+
+        SetCookieFor(response, authorizationId);
+        var stored = await StoredAsync(authorizationId.AsRef<Authorization>());
+        Assert.False(string.IsNullOrEmpty(stored.browserBinding));
+    }
+
+    /// <summary>The account-request launch starts a provider sign-in too (a server-chosen id).</summary>
+    [Fact]
+    public async Task AccountRequestLaunch_SetsTheCookie_ForTheSignInItStarts()
+    {
+        var response = await CallerParametersSignInTests.RouteAsync("GET",
+            $"/api/AccountRequest/{AccountRequest.LaunchAction}?method={BoundMethod.id}");
+
+        var setCookie = Assert.Single(SetCookies(response),
+            cookie => cookie.StartsWith(SignInBrowserBinding.CookiePrefix));
+        var authorizationId = Guid.ParseExact(CookieName(setCookie)[SignInBrowserBinding.CookiePrefix.Length..], "N");
+        var stored = await StoredAsync(authorizationId.AsRef<Authorization>());
+        Assert.False(string.IsNullOrEmpty(stored.browserBinding), "The launched sign-in stores no binding.");
+    }
+
     #region The callback, enforced
 
     [Fact]
@@ -179,6 +247,35 @@ public class SignInBrowserBindingTests
         var outcome = await WithEnforcementAsync(true, () => CallbackAsync(authorization, cookie: null));
 
         Assert.Equal(RefusedForBrowser, outcome);
+    }
+
+    /// <summary>
+    /// A callback with no <c>state</c> creates its authorization as it signs in; for a method that
+    /// binds, no browser started it, so it is refused like any unbound sign-in.
+    /// </summary>
+    [Fact]
+    public async Task ACallbackWithNoState_IsChecked()
+    {
+        var request = Request(cookie: null);
+        var method = new Method { authenticationId = BoundMethod, name = BrowserBoundTestLogin.Name };
+        var values = new Dictionary<string, string>
+        {
+            [BrowserBoundTestLogin.SubjectParameter] = "direct-" + Guid.NewGuid().ToString("N"),
+        };
+        var created = Guid.NewGuid().AsRef<Authorization>();
+
+        var outcome = await WithEnforcementAsync(true, () => Redirection.AuthenticationAsync(method, values,
+                RoutedTestApplication.Shared, request, endpoints: null!, request.RequestUri,
+                created.Optional(),
+            (uri, accountId, modifier) => "redirected",
+            () => "not-found",
+            why => "could-not-connect",
+            why => "refused:" + why,
+            checkSignInBrowser: true));
+
+        Assert.Equal(RefusedForBrowser, outcome);
+        Assert.False(await created.StorageGetAsync(stored => true, () => false),
+            "The refused callback stored an authorization.");
     }
 
     /// <summary>The provider exempts a sign-in the server started itself (an EHR launch, for one).</summary>

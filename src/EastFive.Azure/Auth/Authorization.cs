@@ -214,12 +214,16 @@ namespace EastFive.Azure.Auth
                 {
                     authorization.LocationAuthentication = await method.GetLoginUrlAsync(
                         application, urlHelper, authorizationRef.id);
-                    // The browser that starts the sign-in is the one that may finish it.
-                    var browserSecret = SignInBrowserBinding.Bind(ref authorization);
+                    // The browser that starts the sign-in is the one that may finish it. A start from
+                    // another site is not bound: the caller chose this id.
+                    var browserSecret = SignInBrowserBinding.StartedOnThisHost(request)
+                        ? SignInBrowserBinding.Bind(ref authorization)
+                        : null;
 
                     return await authorization.StorageCreateAsync(
-                        createdId => onCreated(authorization)
-                            .SetCookie(authorizationRef.id, browserSecret),
+                        createdId => browserSecret is null
+                            ? onCreated(authorization)
+                            : onCreated(authorization).SetCookie(authorizationRef.id, browserSecret),
                         () => onAlreadyExists());
                 },
                 () => onAuthenticationDoesNotExist().AsTask());

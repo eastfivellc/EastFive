@@ -166,7 +166,7 @@ public class CallerParametersSignInTests
     /// every shape here must reach the router's candidates.
     /// </summary>
     internal static Task<IHttpResponse> RouteAsync(string verb, string pathAndQuery, string? json = null,
-        string? cookie = null)
+        string? cookie = null, IDictionary<string, string>? headers = null)
     {
         var uri = new Uri("https://app.example.com" + pathAndQuery);
         var request = new DefaultHttpContext().Request;
@@ -177,6 +177,8 @@ public class CallerParametersSignInTests
         request.QueryString = new QueryString(uri.Query);
         if (cookie is not null)
             request.Headers.Cookie = cookie;
+        foreach (var (name, value) in headers ?? new Dictionary<string, string>())
+            request.Headers[name] = value;
         if (json is not null)
         {
             var bytes = Encoding.UTF8.GetBytes(json);

@@ -119,6 +119,26 @@ namespace EastFive.Azure.Auth
             return await await authentication.RedeemTokenAsync(values, application,
                 async (externalAccountKey, authorizationRefMaybe, loginProvider, extraParams) =>
                 {
+                    // The browser's callback (ProcessRequestAsync) must come from the browser that
+                    // started the sign-in (SignInBrowserBinding). Logged while not enforced.
+                    bool RefusedForBrowser(Authorization authorization)
+                    {
+                        if (!checkSignInBrowser)
+                            return false;
+                        var browser = SignInBrowserBinding.Check(authorization, loginProvider, request);
+                        if (!SignInBrowserBinding.Refuses(browser))
+                            return false;
+                        var enforced = SignInBrowserBinding.Enforced();
+                        telemetry.TrackEvent(SignInBrowserBinding.TelemetryEventName,
+                            new Dictionary<string, string>
+                            {
+                                ["outcome"] = browser.ToString(),
+                                ["method"] = authentication.name,
+                                ["enforced"] = enforced.ToString(),
+                            });
+                        return enforced;
+                    }
+
                     #region Handle case where there was a direct link or a POST
 
                     if (!authorizationRefMaybe.HasValue)
@@ -134,6 +154,11 @@ namespace EastFive.Azure.Auth
                             // Nothing has decided yet: the success paths below set it themselves.
                             authorized = false,
                         };
+                        // No browser started this one, so a method that binds refuses it, before it is stored.
+                        if (RefusedForBrowser(authorization))
+                            return Refused(authorization, SignInBrowserBinding.RefusedReason,
+                                application.GetAccountInformationProvider(), request,
+                                onRejectionRedirect, onGeneralFailure);
                         return await ProcessAsync(authorization,
                                 async (authorizationUpdated) =>
                                 {
@@ -164,26 +189,11 @@ namespace EastFive.Azure.Auth
                     return await authorizationRef.StorageUpdateAsync(
                         async (authorization, saveAsync) =>
                         {
-                            if (checkSignInBrowser)
-                            {
-                                var browser = SignInBrowserBinding.Check(authorization, loginProvider, request);
-                                if (SignInBrowserBinding.Refuses(browser))
-                                {
-                                    var enforced = SignInBrowserBinding.Enforced();
-                                    telemetry.TrackEvent(SignInBrowserBinding.TelemetryEventName,
-                                        new Dictionary<string, string>
-                                        {
-                                            ["outcome"] = browser.ToString(),
-                                            ["method"] = authentication.name,
-                                            ["enforced"] = enforced.ToString(),
-                                        });
-                                    // Refused before anything is saved: the authorization stays as it was.
-                                    if (enforced)
-                                        return Refused(authorization, SignInBrowserBinding.RefusedReason,
-                                            application.GetAccountInformationProvider(), request,
-                                            onRejectionRedirect, onGeneralFailure);
-                                }
-                            }
+                            // Refused before anything is saved: the authorization stays as it was.
+                            if (RefusedForBrowser(authorization))
+                                return Refused(authorization, SignInBrowserBinding.RefusedReason,
+                                    application.GetAccountInformationProvider(), request,
+                                    onRejectionRedirect, onGeneralFailure);
                             return await ProcessAsync(authorization,
                                     saveAsync,
                                     authentication, externalAccountKey, extraParams,

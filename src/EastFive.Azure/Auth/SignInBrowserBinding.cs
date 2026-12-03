@@ -29,7 +29,11 @@ namespace EastFive.Azure.Auth
     /// </summary>
     public static class SignInBrowserBinding
     {
-        public const string CookiePrefix = "e5-signin-";
+        /// <summary>
+        /// <c>__Host-</c>: the browser keeps such a cookie only when it is set by the host itself,
+        /// Secure, with <c>Path=/</c> and no <c>Domain</c>, so a sibling subdomain cannot plant one.
+        /// </summary>
+        public const string CookiePrefix = "__Host-e5-signin-";
 
         /// <summary>The <c>why</c> of a refused callback, which a rejection redirect can name.</summary>
         public const string RefusedReason = "sign-in-other-browser";
@@ -54,6 +58,29 @@ namespace EastFive.Azure.Auth
         }
 
         public static string CookieName(Guid authorizationId) => CookiePrefix + authorizationId.ToString("N");
+
+        /// <summary>
+        /// Whether a sign-in whose id the CALLER chose (<c>POST /api/XAuthorization</c>) was started
+        /// by a page on this host. A cross-site page could otherwise make a victim's browser start a
+        /// sign-in with an id the attacker knows and plant its cookie there, so such a start is not
+        /// bound (its callback is then refused as <see cref="Outcome.Unbound"/> once enforced).
+        /// <c>Sec-Fetch-Site</c> decides when the browser sends it (<c>same-origin</c>, or <c>none</c>
+        /// for one the person started themselves); otherwise an <c>Origin</c> on another host refuses;
+        /// with neither, the caller is not a browser acting for someone else. A sign-in whose id the
+        /// server chooses is bound regardless: no one else knows the id.
+        /// </summary>
+        public static bool StartedOnThisHost(IHttpRequest request)
+        {
+            var fetchSite = request.GetHeaders("Sec-Fetch-Site")?.FirstOrDefault();
+            if (!string.IsNullOrEmpty(fetchSite))
+                return fetchSite.Equals("same-origin", StringComparison.OrdinalIgnoreCase)
+                    || fetchSite.Equals("none", StringComparison.OrdinalIgnoreCase);
+            var origin = request.GetHeaders("Origin")?.FirstOrDefault();
+            if (string.IsNullOrEmpty(origin))
+                return true;
+            return Uri.TryCreate(origin, UriKind.Absolute, out var originUri)
+                && originUri.Host.Equals(request.RequestUri.Host, StringComparison.OrdinalIgnoreCase);
+        }
 
         /// <summary>Binds <paramref name="authorization"/> to a new secret, returned for <see cref="SetCookie"/>.</summary>
         public static string Bind(ref Authorization authorization)
