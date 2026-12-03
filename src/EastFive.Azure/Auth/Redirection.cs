@@ -535,6 +535,24 @@ namespace EastFive.Azure.Auth
         //    }
         //}
 
+        internal const string RedirectSelectedEventName = "CreateResponse - redirectUrlSelected";
+
+        /// <summary>
+        /// The redirect address's host and path for telemetry, never its query or fragment, which
+        /// can carry sign-in identifiers that don't belong in telemetry.
+        /// </summary>
+        internal static IDictionary<string, string> RedirectSelectedEventProperties(Uri redirectUrl)
+            => redirectUrl.IsAbsoluteUri
+                ? new Dictionary<string, string>
+                {
+                    { "host", redirectUrl.Host },
+                    { "path", redirectUrl.AbsolutePath },
+                }
+                : new Dictionary<string, string>
+                {
+                    { "path", redirectUrl.OriginalString.Split('?', '#')[0] },
+                };
+
         public static Task<TResult> CreateLoginResponseAsync<TResult>(
                 Guid? accountId, IDictionary<string, string> extraParams,
                 Method method, Authorization authorization,
@@ -554,8 +572,7 @@ namespace EastFive.Azure.Auth
                     authorizationProvider,
                 (redirectUrlSelected, modifier) =>
                 {
-                    telemetry.TrackEvent($"CreateResponse - redirectUrlSelected1: {redirectUrlSelected.AbsolutePath}");
-                    telemetry.TrackEvent($"CreateResponse - redirectUrlSelected2: {redirectUrlSelected.AbsoluteUri}");
+                    telemetry.TrackEvent(RedirectSelectedEventName, RedirectSelectedEventProperties(redirectUrlSelected));
                     return onRedirect(redirectUrlSelected, modifier);
                 },
                 (paramName, why) =>
