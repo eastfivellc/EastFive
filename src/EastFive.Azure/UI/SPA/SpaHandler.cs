@@ -404,7 +404,7 @@ namespace EastFive.Azure.Spa
                 .Where(package => !package.IsDefaultOrNull())
                 .Concat(new[] { primaryPackage }.Where(package => !package.IsDefaultOrNull()))
                 .SelectMany(package => package.routes.NullToEmpty())
-                .Any(route => requestPath.StartsWith(route.routePrefix, StringComparison.OrdinalIgnoreCase));
+                .Any(route => route.Matches(requestPath));
         }
 
         public static TResult FileFromPath<TResult>(string requestPath,
@@ -433,7 +433,7 @@ namespace EastFive.Azure.Spa
                 .First(
                     (packageRoute, next) =>
                     {
-                        if (!requestPath.StartsWith(packageRoute.route.routePrefix, StringComparison.OrdinalIgnoreCase))
+                        if (!packageRoute.route.Matches(requestPath))
                             return next();
 
                         return LoadFile(packageRoute.package, packageRoute.route);
