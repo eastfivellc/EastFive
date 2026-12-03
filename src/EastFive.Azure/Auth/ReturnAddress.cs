@@ -1,7 +1,9 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Net;
 
 using EastFive.Api;
 
@@ -21,8 +23,12 @@ namespace EastFive.Azure.Auth
     /// resolved against the request's URI. With no landing page a relative address is unresolved,
     /// and the caller decides what that means.</item>
     /// <item>Only <c>http</c> and <c>https</c> addresses are allowed.</item>
-    /// <item>A listed host matches on its name alone, on any port, case-insensitively; so does the
-    /// request's own host. A <c>localhost</c> entry therefore allows every local port.</item>
+    /// <item>A listed host matches on its name alone, on any port; so does the request's own host. A
+    /// <c>localhost</c> entry therefore allows every local port. Names are compared in their ASCII
+    /// (IDNA) form, case-insensitively, so <c>bücher.example</c> and <c>xn--bcher-kva.example</c> are
+    /// one host; IP literals are compared as addresses.</item>
+    /// <item>A protocol-relative address (<c>//host/path</c>) takes the request's scheme and is judged
+    /// by its host.</item>
     /// </list>
     ///
     /// The pure members (<see cref="Resolve"/>, <see cref="IsHostAllowed"/>,
@@ -48,12 +54,12 @@ namespace EastFive.Azure.Auth
         {
             if (candidate is null)
                 return onUnresolved();
-            var reference = AsReference(candidate);
+            var reference = AsReference(candidate, requestUri);
             if (reference.IsAbsoluteUri)
                 return onResolved(reference);
             if (landingPage is null)
                 return onUnresolved();
-            var landingReference = AsReference(landingPage);
+            var landingReference = AsReference(landingPage, requestUri);
             var landingAbsolute = landingReference.IsAbsoluteUri
                 ? landingReference
                 : new Uri(requestUri, landingReference);
@@ -66,14 +72,14 @@ namespace EastFive.Azure.Auth
         /// </summary>
         public static Uri ResolveLandingPage(Uri landingPage, Uri requestUri)
         {
-            var reference = AsReference(landingPage);
+            var reference = AsReference(landingPage, requestUri);
             return reference.IsAbsoluteUri ? reference : new Uri(requestUri, reference);
         }
 
         /// <summary>
         /// True when <paramref name="address"/> is an absolute <c>http</c>/<c>https</c> address whose
         /// host is <paramref name="requestUri"/>'s host or one of <paramref name="allowedHosts"/>
-        /// (by name, any port, case-insensitive). Pure.
+        /// (by name, any port; see <see cref="NormalizeHost"/>). Pure.
         /// </summary>
         public static bool IsHostAllowed(Uri address, Uri requestUri, IEnumerable<string> allowedHosts)
         {
@@ -81,14 +87,43 @@ namespace EastFive.Azure.Auth
                 return false;
             if (!(address.Scheme == Uri.UriSchemeHttps || address.Scheme == Uri.UriSchemeHttp))
                 return false;
-            var host = address.IdnHost;
-            if (string.IsNullOrEmpty(host))
+            var host = NormalizeHost(address.IdnHost);
+            if (host is null)
                 return false;
             if (requestUri is not null && requestUri.IsAbsoluteUri
-                    && string.Equals(host, requestUri.IdnHost, StringComparison.OrdinalIgnoreCase))
+                    && string.Equals(host, NormalizeHost(requestUri.IdnHost), StringComparison.Ordinal))
                 return true;
             return (allowedHosts ?? Enumerable.Empty<string>())
-                .Any(allowed => string.Equals(host, allowed, StringComparison.OrdinalIgnoreCase));
+                .Select(NormalizeHost)
+                .Any(allowed => string.Equals(host, allowed, StringComparison.Ordinal));
+        }
+
+        private static readonly IdnMapping Idna = new();
+
+        /// <summary>
+        /// A host in the form hosts are compared in. Pure. An IP literal (bracketed or not) is its
+        /// address's canonical text; a name is its ASCII (IDNA) form, lowercased, without a trailing
+        /// dot. A name IDNA rejects is compared lowercased as written. Null for an empty host.
+        /// </summary>
+        public static string? NormalizeHost(string? host)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+                return null;
+            var trimmed = host.Trim();
+            var bare = trimmed.StartsWith("[", StringComparison.Ordinal) && trimmed.EndsWith("]", StringComparison.Ordinal)
+                ? trimmed[1..^1]
+                : trimmed;
+            if (IPAddress.TryParse(bare, out var address))
+                return address.ToString();
+            var name = trimmed.TrimEnd('.');
+            try
+            {
+                return Idna.GetAscii(name).ToLowerInvariant();
+            }
+            catch (ArgumentException)
+            {
+                return name.ToLowerInvariant();
+            }
         }
 
         /// <summary>
@@ -152,7 +187,7 @@ namespace EastFive.Azure.Auth
                 {
                     if (candidate is null)
                         return (true, null);
-                    var againstRequest = new Uri(request.RequestUri, AsReference(candidate));
+                    var againstRequest = new Uri(request.RequestUri, AsReference(candidate, request.RequestUri));
                     return IsHostAllowed(againstRequest, request.RequestUri, ConfiguredHosts())
                         ? (true, null)
                         : (false, NotAllowedReason(againstRequest));
@@ -166,16 +201,25 @@ namespace EastFive.Azure.Auth
             => $"The return address's host is not allowed. Add it to [{AllowedReturnHostsKey}] to allow it.";
 
         /// <summary>
-        /// On Unix, .NET parses a string that starts with a single <c>/</c> as an absolute
-        /// <c>file://</c> URI when the kind is <see cref="UriKind.RelativeOrAbsolute"/>. Such a value
-        /// was meant as a path, so it is treated as the relative reference it was written as.
+        /// The reference a value was written as. On Unix, .NET parses a string with
+        /// <see cref="UriKind.RelativeOrAbsolute"/> that starts with <c>/</c> as an implicit
+        /// <c>file://</c> URI: <c>/path</c> was meant as a relative path, and <c>//host/path</c> as a
+        /// protocol-relative address, which takes <paramref name="requestUri"/>'s scheme. A relative
+        /// <c>//host/path</c> is protocol-relative too. An explicit <c>file:</c> address is left as
+        /// it is (and is not allowed).
         /// </summary>
-        private static Uri AsReference(Uri uri)
+        private static Uri AsReference(Uri uri, Uri requestUri)
         {
-            if (uri.IsAbsoluteUri && uri.IsFile
-                    && uri.OriginalString.StartsWith("/", StringComparison.Ordinal)
-                    && !uri.OriginalString.StartsWith("//", StringComparison.Ordinal))
-                return new Uri(uri.OriginalString, UriKind.Relative);
+            var written = uri.OriginalString;
+            var implicitFile = uri.IsAbsoluteUri && uri.IsFile
+                && !written.StartsWith(Uri.UriSchemeFile + ":", StringComparison.OrdinalIgnoreCase);
+            if (implicitFile || !uri.IsAbsoluteUri)
+            {
+                if (written.StartsWith("//", StringComparison.Ordinal))
+                    return new Uri($"{requestUri.Scheme}:{written}", UriKind.Absolute);
+                if (implicitFile && written.StartsWith("/", StringComparison.Ordinal))
+                    return new Uri(written, UriKind.Relative);
+            }
             return uri;
         }
     }

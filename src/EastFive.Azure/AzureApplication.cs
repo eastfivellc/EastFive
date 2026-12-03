@@ -408,10 +408,13 @@ namespace EastFive.Api.Azure
         {
             async Task<TResult> finishUrlAsync(Uri redirect,
                 KeyValuePair<string,string>[] kvps = default,
-                Func<EastFive.Azure.Auth.Authorization, Uri,Uri> authDecorator = default)
+                Func<EastFive.Azure.Auth.Authorization, Uri,Uri> authDecorator = default,
+                bool callerSupplied = false)
             {
                 var (modifier, fullUri) = await ResolveAbsoluteUrlAsync(redirect,
                         request, accountIdMaybe, authParams);
+                if (callerSupplied && !EastFive.Azure.Auth.AuthApplicationRedirection.CheckFinalAddress(fullUri, request, out var notAllowed))
+                    return onInvalidParameter(EastFive.Azure.Auth.Authorization.LocationAuthorizationReturnPropertyName, notAllowed);
                 foreach (var kvp in kvps.NullToEmpty())
                     fullUri = fullUri.SetQueryParam(kvp.Key, kvp.Value);
 
@@ -426,7 +429,7 @@ namespace EastFive.Api.Azure
                 return await await ComputeRedirectAsync(accountIdMaybe, authParams, 
                         method, authorization, endpoints,
                         authorizationProvider, request,
-                    (fullUri) => finishUrlAsync(fullUri),
+                    (fullUri, callerSupplied) => finishUrlAsync(fullUri, callerSupplied: callerSupplied),
                     onInvalidParameter.AsAsyncFunc(),
                     onFailure.AsAsyncFunc());
 
@@ -439,7 +442,7 @@ namespace EastFive.Api.Azure
                 async () => await await ComputeRedirectAsync(accountIdMaybe, authParams,
                         method, authorization, endpoints,
                         authorizationProvider, request,
-                    (fullUri) => finishUrlAsync(fullUri),
+                    (fullUri, callerSupplied) => finishUrlAsync(fullUri, callerSupplied: callerSupplied),
                     onInvalidParameter.AsAsyncFunc(),
                     onFailure.AsAsyncFunc()),
                 onInvalidParameter.AsAsyncFunc(),
@@ -476,7 +479,7 @@ namespace EastFive.Api.Azure
                 EastFive.Azure.Auth.Method method,
                 EastFive.Azure.Auth.Authorization authorization, IInvokeApplication endpoints,
                 IProvideAuthorization authorizationProvider, IHttpRequest request,
-            Func<Uri, TResult> onSuccess,
+            Func<Uri, bool, TResult> onSuccess,
             Func<string, string, TResult> onInvalidParameter,
             Func<string, TResult> onFailure)
             => EastFive.Azure.Auth.AuthApplicationRedirection.ComputeRedirectAsync(accountIdMaybe, authParams,

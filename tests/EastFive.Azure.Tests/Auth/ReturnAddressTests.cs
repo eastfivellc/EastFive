@@ -53,6 +53,56 @@ public class ReturnAddressTests
             new[] { "allowed.example.com", "localhost" }));
     }
 
+    /// <summary>
+    /// A listed internationalized name matches the address however either is spelled (Unicode or
+    /// its ASCII form); IP literals still match.
+    /// </summary>
+    [Theory]
+    [InlineData("https://bücher.example/login", "bücher.example", true)]
+    [InlineData("https://xn--bcher-kva.example/login", "bücher.example", true)]
+    [InlineData("https://bücher.example/login", "xn--bcher-kva.example", true)]
+    [InlineData("https://BÜCHER.example/login", "bücher.example", true)]
+    [InlineData("https://buecher.example/login", "bücher.example", false)]
+    [InlineData("http://127.0.0.1:8080/login", "127.0.0.1", true)]
+    [InlineData("http://[::1]:5173/login", "::1", true)]
+    [InlineData("http://[::1]:5173/login", "[::1]", true)]
+    [InlineData("http://127.0.0.2/login", "127.0.0.1", false)]
+    public void ListedNamesAreCompared_InTheirAsciiForm(string address, string listed, bool allowed)
+    {
+        Assert.Equal(allowed, ReturnAddress.IsHostAllowed(new Uri(address), RequestUri, new[] { listed }));
+    }
+
+    /// <summary>
+    /// On Unix, <c>//host/path</c> parsed as <see cref="UriKind.RelativeOrAbsolute"/> becomes an
+    /// implicit <c>file://</c> URI. It was written as a protocol-relative address, so it takes the
+    /// request's scheme and is judged by its host. An explicit <c>file://</c> address is refused.
+    /// </summary>
+    [Theory]
+    [InlineData("//allowed.example.com/login", "https://allowed.example.com/login", true)]
+    [InlineData("//outside.example.net/login", "https://outside.example.net/login", false)]
+    public void AProtocolRelativeAddress_TakesTheRequestScheme(string written, string expected, bool allowed)
+    {
+        var candidate = new Uri(written, UriKind.RelativeOrAbsolute);
+
+        var outcome = ReturnAddress.Check(candidate, RequestUri,
+            resolved => $"allowed:{resolved.AbsoluteUri}",
+            (resolved, why) => $"refused:{resolved.AbsoluteUri}",
+            () => "unresolved");
+
+        Assert.Equal($"{(allowed ? "allowed" : "refused")}:{expected}", outcome);
+    }
+
+    [Fact]
+    public void AnExplicitFileAddress_IsRefused()
+    {
+        var outcome = ReturnAddress.Check(new Uri("file://allowed.example.com/login"), RequestUri,
+            resolved => "allowed",
+            (resolved, why) => "refused",
+            () => "unresolved");
+
+        Assert.Equal("refused", outcome);
+    }
+
     [Fact]
     public void TheRequestHostIsAllowed_EvenWithNothingListed()
     {
@@ -121,9 +171,21 @@ public class ReturnAddressTests
             $"{(int)response.StatusCode} {response.ReasonPhrase}");
     }
 
+    [Fact]
+    public async Task Create_AcceptsAProtocolRelativeAddressOnAnAllowedHost()
+    {
+        var authorizationId = Guid.NewGuid();
+
+        var response = await CreateAsync(authorizationId, "//allowed.example.com/login");
+
+        Assert.True(response.StatusCode == HttpStatusCode.Created,
+            $"{(int)response.StatusCode} {response.ReasonPhrase}");
+    }
+
     [Theory]
     [InlineData("https://outside.example.net/login")]
     [InlineData("//outside.example.net/login")]
+    [InlineData("file://allowed.example.com/login")]
     public async Task Create_RefusesAReturnAddressOnAnotherHost_NamingTheSetting(string location)
     {
         var authorizationId = Guid.NewGuid();
@@ -402,4 +464,106 @@ public class RelativeLandingPageTests
         Assert.StartsWith("redirect:https://app.example.com/", outcome);
         Assert.Contains("home/login?sign_in=refused", outcome);
     }
+}
+
+/// <summary>
+/// A redirection base the browser selects with its <c>e5-redirect-base</c> cookie
+/// (<see cref="PreserverRedirectionAttribute"/>) is applied after the return address is checked.
+/// The address that is finally redirected to, with its <c>request_id</c>, is checked again, so a
+/// configured base on a host that is not allowed cannot carry the sign-in there. Swaps the ambient
+/// configuration (the redirection rules are read when the attribute is built), so it runs alone.
+/// </summary>
+[Collection(AmbientConfigurationCollection.Name)]
+public class RedirectBaseReturnAddressTests
+{
+    private const string Rules =
+        "[{\"Key\":\"elsewhere\",\"Value\":\"https://outside.example.net/\"},{\"Key\":\"partner\",\"Value\":\"https://allowed.example.com/\"}]";
+
+    public RedirectBaseReturnAddressTests()
+    {
+        TestConfiguration.Ensure();
+    }
+
+    private static async Task<string> WithRulesAsync(Func<Task<string>> body)
+    {
+        var original = TestConfiguration.Values!;
+        EastFive.Web.Configuration.ConfigurationExtensions.Initialize(new ConfigurationBuilder()
+            .AddConfiguration(original)
+            .AddInMemoryCollection(new[]
+            {
+                new KeyValuePair<string, string?>(SessionServerConfiguration.RedirectionsKey, Rules),
+                new KeyValuePair<string, string?>(SessionServerConfiguration.LandingPageKey, "https://app.example.com/"),
+            })
+            .Build());
+        try
+        {
+            return await body();
+        }
+        finally
+        {
+            EastFive.Web.Configuration.ConfigurationExtensions.Initialize(original);
+        }
+    }
+
+    private static IHttpRequest CallbackWithCookie(string redirectBase)
+    {
+        var request = new DefaultHttpContext().Request;
+        request.Method = "GET";
+        request.Scheme = "https";
+        request.Host = new HostString("app.example.com");
+        request.Path = "/auth/TestRedirect";
+        request.Headers.Cookie = $"e5-redirect-base={redirectBase}";
+        return new CoreHttpRequest(request, razorViewEngine: null!, CancellationToken.None);
+    }
+
+    /// <summary>Through the application's own redirect (<c>AzureApplication.GetRedirectUriAsync</c>) or the shared one.</summary>
+    private static Task<string> RedirectAsync(bool viaApplication, Authorization authorization, IHttpRequest request)
+    {
+        var application = new RedirectBaseTestApplication(TestConfiguration.Values!);
+        var method = new Method { authenticationId = RedemptionTestLogin.MethodId.AsRef<Method>(), name = "RedemptionTestLogin" };
+        Func<Uri, Func<IHttpResponse, IHttpResponse>, string> onSuccess = (uri, modifier) => $"redirect:{uri.AbsoluteUri}";
+        Func<string, string, string> onInvalid = (parameter, why) => $"invalid:{parameter}";
+        return viaApplication
+            ? application.GetRedirectUriAsync(Guid.NewGuid(), new Dictionary<string, string>(), method, authorization,
+                    request, endpoints: null!, request.RequestUri, new RedemptionTestLogin(),
+                onSuccess, onInvalid, () => "invalid-account", why => $"failure:{why}")
+            : AuthApplicationRedirection.GetRedirectUriAsync(application, Guid.NewGuid(), new Dictionary<string, string>(),
+                    method, authorization, request, endpoints: null!, request.RequestUri, new RedemptionTestLogin(),
+                onSuccess, onInvalid, () => "invalid-account", why => $"failure:{why}");
+    }
+
+    [Theory]
+    [InlineData(true, "https://allowed.example.com/login")]
+    [InlineData(false, "https://allowed.example.com/login")]
+    [InlineData(true, "login")]
+    [InlineData(false, "login")]
+    public async Task ABaseOnAHostThatIsNotAllowed_IsNotRedirectedTo(bool viaApplication, string returnAddress)
+    {
+        var authorization = await ReturnAddressTests.SeedAsync(new Uri(returnAddress, UriKind.RelativeOrAbsolute));
+
+        var outcome = await WithRulesAsync(() => RedirectAsync(viaApplication, authorization, CallbackWithCookie("elsewhere")));
+
+        Assert.DoesNotContain("outside.example.net", outcome);
+        Assert.StartsWith("invalid:", outcome);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ABaseOnAnAllowedHost_IsRedirectedTo(bool viaApplication)
+    {
+        var authorization = await ReturnAddressTests.SeedAsync(new Uri("https://app.example.com/login"));
+
+        var outcome = await WithRulesAsync(() => RedirectAsync(viaApplication, authorization, CallbackWithCookie("partner")));
+
+        Assert.StartsWith("redirect:https://allowed.example.com/login", outcome);
+        Assert.Contains($"request_id={authorization.id}", outcome);
+    }
+}
+
+/// <summary>An Azure application that declares <see cref="PreserverRedirectionAttribute"/>.</summary>
+[PreserverRedirection]
+public sealed class RedirectBaseTestApplication : EastFive.Api.Azure.AzureApplication
+{
+    public RedirectBaseTestApplication(IConfiguration configuration) : base(configuration) { }
 }
