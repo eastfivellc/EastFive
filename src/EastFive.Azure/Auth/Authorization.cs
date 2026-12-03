@@ -118,6 +118,14 @@ namespace EastFive.Azure.Auth
         [JsonIgnore]
         public DateTime? deleted;
 
+        /// <summary>
+        /// The hash of the secret in the cookie set on the browser that started this sign-in
+        /// (<see cref="SignInBrowserBinding"/>). Null when no browser started it. Never serialized.
+        /// </summary>
+        [Storage]
+        [JsonIgnore]
+        public string browserBinding;
+
         #endregion
 
         #region Http Methods
@@ -206,9 +214,12 @@ namespace EastFive.Azure.Auth
                 {
                     authorization.LocationAuthentication = await method.GetLoginUrlAsync(
                         application, urlHelper, authorizationRef.id);
+                    // The browser that starts the sign-in is the one that may finish it.
+                    var browserSecret = SignInBrowserBinding.Bind(ref authorization);
 
                     return await authorization.StorageCreateAsync(
-                        createdId => onCreated(authorization),
+                        createdId => onCreated(authorization)
+                            .SetCookie(authorizationRef.id, browserSecret),
                         () => onAlreadyExists());
                 },
                 () => onAuthenticationDoesNotExist().AsTask());

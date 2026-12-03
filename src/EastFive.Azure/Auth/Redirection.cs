@@ -96,7 +96,8 @@ namespace EastFive.Azure.Auth
                             () => onAuthorizationnotFound("Authorization not found"),
                             onCouldNotConnect,
                             onFailure,
-                            onRejectionRedirect: uri => onRedirect(uri, default(Guid?)));
+                            onRejectionRedirect: uri => onRedirect(uri, default(Guid?)),
+                            checkSignInBrowser: true);
                     }
                 },
                 () => onFailure("GUID NOT UNIQUE").AsTask());
@@ -111,7 +112,8 @@ namespace EastFive.Azure.Auth
             Func<TResult> onAuthorizationNotFound,
             Func<string, TResult> onCouldNotConnect,
             Func<string, TResult> onGeneralFailure,
-            Func<Uri, TResult> onRejectionRedirect = default)
+            Func<Uri, TResult> onRejectionRedirect = default,
+            bool checkSignInBrowser = false)
         {
             var telemetry = EastFive.Azure.Monitoring.TelemetryExtensions.LoadTelemetryClient();
             return await await authentication.RedeemTokenAsync(values, application,
@@ -162,6 +164,26 @@ namespace EastFive.Azure.Auth
                     return await authorizationRef.StorageUpdateAsync(
                         async (authorization, saveAsync) =>
                         {
+                            if (checkSignInBrowser)
+                            {
+                                var browser = SignInBrowserBinding.Check(authorization, loginProvider, request);
+                                if (SignInBrowserBinding.Refuses(browser))
+                                {
+                                    var enforced = SignInBrowserBinding.Enforced();
+                                    telemetry.TrackEvent(SignInBrowserBinding.TelemetryEventName,
+                                        new Dictionary<string, string>
+                                        {
+                                            ["outcome"] = browser.ToString(),
+                                            ["method"] = authentication.name,
+                                            ["enforced"] = enforced.ToString(),
+                                        });
+                                    // Refused before anything is saved: the authorization stays as it was.
+                                    if (enforced)
+                                        return Refused(authorization, SignInBrowserBinding.RefusedReason,
+                                            application.GetAccountInformationProvider(), request,
+                                            onRejectionRedirect, onGeneralFailure);
+                                }
+                            }
                             return await ProcessAsync(authorization,
                                     saveAsync,
                                     authentication, externalAccountKey, extraParams,

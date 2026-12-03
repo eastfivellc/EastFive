@@ -37,8 +37,11 @@ using EastFive.Azure.Login;
 namespace EastFive.Azure.Auth.Microsoft
 {
     [IntegrationName(MicrosoftProvider.IntegrationName)]
-    public class MicrosoftProvider : IProvideLogin, IProvideSession, IProvideClaims, IProvideStoredParameters
+    public class MicrosoftProvider : IProvideLogin, IProvideSession, IProvideClaims, IProvideStoredParameters, IBindSignInToBrowser
     {
+        /// <summary>Every sign-in finishes in the browser that started it (<see cref="SignInBrowserBinding"/>).</summary>
+        public bool RequiresBrowser(Authorization authorization) => true;
+
         public const string IntegrationName = "Microsoft";
 
         #region Parameters

@@ -37,8 +37,11 @@ using EastFive.Azure.Login;
 namespace EastFive.Azure.Auth.Google
 {
     [IntegrationName(GoogleProvider.IntegrationName)]
-    public class GoogleProvider : IProvideLogin, IProvideSession, IProvideClaims, IProvideStoredParameters
+    public class GoogleProvider : IProvideLogin, IProvideSession, IProvideClaims, IProvideStoredParameters, IBindSignInToBrowser
     {
+        /// <summary>Every sign-in finishes in the browser that started it (<see cref="SignInBrowserBinding"/>).</summary>
+        public bool RequiresBrowser(Authorization authorization) => true;
+
         public const string IntegrationName = "Google";
 
         #region Parameters

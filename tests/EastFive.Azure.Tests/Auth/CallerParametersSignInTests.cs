@@ -165,7 +165,8 @@ public class CallerParametersSignInTests
     /// and dispatched as production does. A request that matches no route at all fails the test:
     /// every shape here must reach the router's candidates.
     /// </summary>
-    private static Task<IHttpResponse> RouteAsync(string verb, string pathAndQuery, string? json = null)
+    internal static Task<IHttpResponse> RouteAsync(string verb, string pathAndQuery, string? json = null,
+        string? cookie = null)
     {
         var uri = new Uri("https://app.example.com" + pathAndQuery);
         var request = new DefaultHttpContext().Request;
@@ -174,6 +175,8 @@ public class CallerParametersSignInTests
         request.Host = new HostString(uri.Host);
         request.Path = uri.AbsolutePath;
         request.QueryString = new QueryString(uri.Query);
+        if (cookie is not null)
+            request.Headers.Cookie = cookie;
         if (json is not null)
         {
             var bytes = Encoding.UTF8.GetBytes(json);
@@ -186,7 +189,7 @@ public class CallerParametersSignInTests
             () => throw new XunitException($"No route matched {verb} {pathAndQuery}."));
     }
 
-    private static async Task<string> BodyAsync(IHttpResponse response)
+    internal static async Task<string> BodyAsync(IHttpResponse response)
     {
         using var stream = new MemoryStream();
         await response.WriteResponseAsync(stream);

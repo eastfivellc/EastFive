@@ -147,9 +147,13 @@ namespace EastFive.Azure.OAuth.Server
                             };
                             loginAuthorization.LocationAuthentication = await method.GetLoginUrlAsync(
                                 application, urlHelper, loginAuthorizationRef.id);
+                            // The browser that starts the sign-in is the one that may finish it.
+                            var browserSecret = EastFive.Azure.Auth.SignInBrowserBinding.Bind(ref loginAuthorization);
 
                             return await loginAuthorization.StorageCreateAsync(
-                                created => onRedirect(loginAuthorization.LocationAuthentication),
+                                created => EastFive.Azure.Auth.SignInBrowserBinding.SetCookie(
+                                    onRedirect(loginAuthorization.LocationAuthentication),
+                                    loginAuthorizationRef.id, browserSecret),
                                 onAlreadyExists: () => ErrorPage(onPage, "server_error", "Please retry the request."));
                         },
                         () => ErrorPage(onPage, "server_error",
