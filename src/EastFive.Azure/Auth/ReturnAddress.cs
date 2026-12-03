@@ -47,23 +47,39 @@ namespace EastFive.Azure.Auth
         /// <param name="requestUri">The URI of the request being answered (absolute).</param>
         /// <param name="landingPage">The configured landing page, absolute or relative; null when none is configured.</param>
         /// <param name="onResolved">The absolute address.</param>
-        /// <param name="onUnresolved">The address is relative and there is no landing page, or there is no address.</param>
+        /// <param name="onUnresolved">The address is relative and there is no landing page, or there
+        /// is no address. An address that cannot be read as written (see the overload that takes
+        /// <c>onInvalid</c>) is unresolved here too.</param>
         public static TResult Resolve<TResult>(Uri? candidate, Uri requestUri, Uri? landingPage,
             Func<Uri, TResult> onResolved,
             Func<TResult> onUnresolved)
+            => Resolve(candidate, requestUri, landingPage, onResolved, onUnresolved,
+                why => onUnresolved());
+
+        /// <summary>
+        /// Resolves <paramref name="candidate"/> to an absolute address. Pure. As
+        /// <see cref="Resolve{TResult}(Uri, Uri, Uri, Func{Uri, TResult}, Func{TResult})"/>, except that
+        /// an address that cannot be read as written is <paramref name="onInvalid"/>: for example
+        /// <c>///login</c>, a protocol-relative address with no host.
+        /// </summary>
+        /// <param name="onInvalid">The address cannot be read as written; the reason, which does not repeat the address.</param>
+        public static TResult Resolve<TResult>(Uri? candidate, Uri requestUri, Uri? landingPage,
+            Func<Uri, TResult> onResolved,
+            Func<TResult> onUnresolved,
+            Func<string, TResult> onInvalid)
         {
             if (candidate is null)
                 return onUnresolved();
-            var reference = AsReference(candidate, requestUri);
+            if (!TryAsReference(candidate, requestUri, out var reference))
+                return onInvalid(InvalidReason);
             if (reference.IsAbsoluteUri)
                 return onResolved(reference);
             if (landingPage is null)
                 return onUnresolved();
-            var landingReference = AsReference(landingPage, requestUri);
-            var landingAbsolute = landingReference.IsAbsoluteUri
-                ? landingReference
-                : new Uri(requestUri, landingReference);
-            return onResolved(new Uri(landingAbsolute, reference));
+            var landingAbsolute = ResolveLandingPage(landingPage, requestUri);
+            return Uri.TryCreate(landingAbsolute, reference, out var resolved)
+                ? onResolved(resolved)
+                : onInvalid(InvalidReason);
         }
 
         /// <summary>
@@ -72,7 +88,7 @@ namespace EastFive.Azure.Auth
         /// </summary>
         public static Uri ResolveLandingPage(Uri landingPage, Uri requestUri)
         {
-            var reference = AsReference(landingPage, requestUri);
+            var reference = TryAsReference(landingPage, requestUri, out var written) ? written : landingPage;
             return reference.IsAbsoluteUri ? reference : new Uri(requestUri, reference);
         }
 
@@ -153,7 +169,9 @@ namespace EastFive.Azure.Auth
         /// <param name="candidate">The return address as supplied: absolute or relative.</param>
         /// <param name="requestUri">The URI of the request being answered (absolute).</param>
         /// <param name="onAllowed">The resolved absolute address, which may be redirected to.</param>
-        /// <param name="onNotAllowed">The resolved address and a reason naming the setting.</param>
+        /// <param name="onNotAllowed">The resolved address and a reason naming the setting. An
+        /// address that cannot be read as written is not allowed either: it is passed as supplied,
+        /// with a reason saying so.</param>
         /// <param name="onUnresolved">See <see cref="Resolve"/>.</param>
         public static TResult Check<TResult>(Uri? candidate, Uri requestUri,
             Func<Uri, TResult> onAllowed,
@@ -163,7 +181,8 @@ namespace EastFive.Azure.Auth
                 resolved => IsHostAllowed(resolved, requestUri, ConfiguredHosts())
                     ? onAllowed(resolved)
                     : onNotAllowed(resolved, NotAllowedReason(resolved)),
-                onUnresolved);
+                onUnresolved,
+                why => onNotAllowed(candidate!, why));
 
         /// <summary><see cref="Check{TResult}(Uri, Uri, Func{Uri, TResult}, Func{Uri, string, TResult}, Func{TResult})"/> for the request being answered.</summary>
         public static TResult Check<TResult>(Uri? candidate, IHttpRequest request,
@@ -187,7 +206,9 @@ namespace EastFive.Azure.Auth
                 {
                     if (candidate is null)
                         return (true, null);
-                    var againstRequest = new Uri(request.RequestUri, AsReference(candidate, request.RequestUri));
+                    if (!TryAsReference(candidate, request.RequestUri, out var reference)
+                            || !Uri.TryCreate(request.RequestUri, reference, out var againstRequest))
+                        return (false, InvalidReason);
                     return IsHostAllowed(againstRequest, request.RequestUri, ConfiguredHosts())
                         ? (true, null)
                         : (false, NotAllowedReason(againstRequest));
@@ -200,15 +221,19 @@ namespace EastFive.Azure.Auth
         public static string NotAllowedReason(Uri resolved)
             => $"The return address's host is not allowed. Add it to [{AllowedReturnHostsKey}] to allow it.";
 
+        /// <summary>The reason an address that cannot be read as written was refused.</summary>
+        private const string InvalidReason = "The return address is not a valid address.";
+
         /// <summary>
         /// The reference a value was written as. On Unix, .NET parses a string with
         /// <see cref="UriKind.RelativeOrAbsolute"/> that starts with <c>/</c> as an implicit
         /// <c>file://</c> URI: <c>/path</c> was meant as a relative path, and <c>//host/path</c> as a
         /// protocol-relative address, which takes <paramref name="requestUri"/>'s scheme. A relative
         /// <c>//host/path</c> is protocol-relative too. An explicit <c>file:</c> address is left as
-        /// it is (and is not allowed).
+        /// it is (and is not allowed). False when the value cannot be read that way, such as
+        /// <c>///path</c>, which has no host to take the request's scheme with.
         /// </summary>
-        private static Uri AsReference(Uri uri, Uri requestUri)
+        private static bool TryAsReference(Uri uri, Uri requestUri, out Uri reference)
         {
             var written = uri.OriginalString;
             var implicitFile = uri.IsAbsoluteUri && uri.IsFile
@@ -216,11 +241,13 @@ namespace EastFive.Azure.Auth
             if (implicitFile || !uri.IsAbsoluteUri)
             {
                 if (written.StartsWith("//", StringComparison.Ordinal))
-                    return new Uri($"{requestUri.Scheme}:{written}", UriKind.Absolute);
+                    return Uri.TryCreate($"{requestUri.Scheme}:{written}", UriKind.Absolute, out reference!)
+                        && !string.IsNullOrEmpty(reference.Host);
                 if (implicitFile && written.StartsWith("/", StringComparison.Ordinal))
-                    return new Uri(written, UriKind.Relative);
+                    return Uri.TryCreate(written, UriKind.Relative, out reference!);
             }
-            return uri;
+            reference = uri;
+            return true;
         }
     }
 }

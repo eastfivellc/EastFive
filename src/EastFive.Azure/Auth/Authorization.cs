@@ -195,8 +195,11 @@ namespace EastFive.Azure.Auth
             authorization.accountIdMaybe = default;
             authorization.authorized = false;
 
-            if (!ReturnAddress.IsAcceptable(locationAuthenticationReturn, request, out var notAllowed))
+            // The resource is what is stored, so its return addresses are the ones checked.
+            if (!ReturnAddress.IsAcceptable(authorization.LocationAuthenticationReturn, request, out var notAllowed))
                 return onReturnAddressNotAllowed().AddReason(notAllowed);
+            if (!ReturnAddress.IsAcceptable(authorization.LocationLogoutReturn, request, out var logoutNotAllowed))
+                return onReturnAddressNotAllowed().AddReason(logoutNotAllowed);
 
             return await await Auth.Method.ById(method, application,
                 async (method) =>

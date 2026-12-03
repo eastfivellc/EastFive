@@ -103,6 +103,21 @@ public class ReturnAddressTests
         Assert.Equal("refused", outcome);
     }
 
+    /// <summary>
+    /// <c>///login</c> parses (as an implicit <c>file:</c> URI on Unix) but has no host to take the
+    /// request's scheme with. It is refused, not thrown on.
+    /// </summary>
+    [Fact]
+    public void AnAddressWithAnEmptyAuthority_IsRefused()
+    {
+        var outcome = ReturnAddress.Check(new Uri("///login", UriKind.RelativeOrAbsolute), RequestUri,
+            resolved => "allowed",
+            (resolved, why) => "refused",
+            () => "unresolved");
+
+        Assert.Equal("refused", outcome);
+    }
+
     [Fact]
     public void TheRequestHostIsAllowed_EvenWithNothingListed()
     {
@@ -200,6 +215,67 @@ public class ReturnAddressTests
     }
 
     [Fact]
+    public async Task Create_RefusesALogoutReturnOnAnotherHost()
+    {
+        var authorizationId = Guid.NewGuid();
+
+        var response = await RouteAsync("POST", "/api/XAuthorization",
+            $$$"""{"id":"{{{authorizationId}}}","method":"{{{TestMethod.id}}}","location_authentication_return":"https://app.example.com/login","location_logout_return":"https://outside.example.net/bye"}""");
+
+        Assert.True(response.StatusCode == HttpStatusCode.BadRequest,
+            $"{(int)response.StatusCode} {response.ReasonPhrase}");
+        Assert.Contains(SessionServerConfiguration.AllowedReturnHostsKey, response.ReasonPhrase);
+        Assert.False(await authorizationId.AsRef<Authorization>().StorageGetAsync(a => true, () => false),
+            "The refused authorization was stored.");
+    }
+
+    /// <summary>
+    /// The stored authorization is what is checked: a second spelling of the return-address key
+    /// cannot store an address other than the one that was checked.
+    /// </summary>
+    [Fact]
+    public async Task Create_ChecksTheReturnAddressThatIsStored()
+    {
+        var authorizationId = Guid.NewGuid();
+
+        var response = await RouteAsync("POST", "/api/XAuthorization",
+            $$$"""{"id":"{{{authorizationId}}}","method":"{{{TestMethod.id}}}","location_authentication_return":"https://app.example.com/login","LOCATION_AUTHENTICATION_RETURN":"https://outside.example.net/login"}""");
+
+        var stored = await authorizationId.AsRef<Authorization>().StorageGetAsync(
+            a => (Uri?)a.LocationAuthenticationReturn, () => null);
+        Assert.True(stored is null || stored.Host != OutsideHost,
+            $"{(int)response.StatusCode} {response.ReasonPhrase}: stored {stored}");
+    }
+
+    [Theory]
+    [InlineData("///login")]
+    public async Task Create_RefusesAnAddressWithAnEmptyAuthority(string location)
+    {
+        var authorizationId = Guid.NewGuid();
+
+        var response = await CreateAsync(authorizationId, location);
+
+        Assert.True(response.StatusCode == HttpStatusCode.BadRequest,
+            $"{(int)response.StatusCode} {response.ReasonPhrase}");
+        Assert.False(await authorizationId.AsRef<Authorization>().StorageGetAsync(a => true, () => false),
+            "The refused authorization was stored.");
+    }
+
+    [Fact]
+    public async Task Update_RefusesALogoutReturnWithAnEmptyAuthority()
+    {
+        var authorization = await SeedAsync(new Uri("https://app.example.com/login"));
+
+        var response = await RouteAsync("PATCH", "/api/XAuthorization",
+            $$$"""{"id":"{{{authorization.id}}}","location_logout_return":"///login"}""");
+
+        Assert.True(response.StatusCode == HttpStatusCode.BadRequest,
+            $"{(int)response.StatusCode} {response.ReasonPhrase}");
+        var stored = await authorization.authorizationRef.StorageGetAsync(a => a, () => throw new XunitException("gone"));
+        Assert.Null(stored.LocationLogoutReturn);
+    }
+
+    [Fact]
     public async Task Update_RefusesALogoutReturnOnAnotherHost()
     {
         var authorization = await SeedAsync(new Uri("https://app.example.com/login"));
@@ -281,6 +357,30 @@ public class ReturnAddressTests
         });
 
         Assert.StartsWith("redirect:http://localhost:4200/login", outcome);
+    }
+
+    /// <summary>
+    /// A protocol-relative <c>REDIRECT_URI</c> takes the request's scheme and is judged by its host,
+    /// as a stored return address is. A plain relative path still has nothing to resolve against,
+    /// and an explicit <c>file:</c> address is still refused.
+    /// </summary>
+    [Theory]
+    [InlineData("//allowed.example.com/login", "redirect:https://allowed.example.com/login")]
+    [InlineData("//outside.example.net/login", "invalid:")]
+    [InlineData("/login", "invalid:")]
+    [InlineData("file://allowed.example.com/login", "invalid:")]
+    [InlineData("///login", "invalid:")]
+    public async Task Success_JudgesARedirectUriAsItIsWritten(string redirectUri, string expectedStart)
+    {
+        var authorization = await SeedAsync(null);
+
+        var outcome = await SuccessRedirectAsync(authorization, new Dictionary<string, string>
+        {
+            [EastFive.Api.Azure.AzureApplication.ParameterRedirectUrl] = redirectUri,
+        });
+
+        Assert.StartsWith(expectedStart, outcome);
+        Assert.DoesNotContain(OutsideHost, outcome);
     }
 
     [Fact]
@@ -484,7 +584,10 @@ public class RedirectBaseReturnAddressTests
         TestConfiguration.Ensure();
     }
 
-    private static async Task<string> WithRulesAsync(Func<Task<string>> body)
+    private static Task<string> WithRulesAsync(Func<Task<string>> body)
+        => WithRulesAsync("https://app.example.com/", body);
+
+    private static async Task<string> WithRulesAsync(string landingPage, Func<Task<string>> body)
     {
         var original = TestConfiguration.Values!;
         EastFive.Web.Configuration.ConfigurationExtensions.Initialize(new ConfigurationBuilder()
@@ -492,7 +595,7 @@ public class RedirectBaseReturnAddressTests
             .AddInMemoryCollection(new[]
             {
                 new KeyValuePair<string, string?>(SessionServerConfiguration.RedirectionsKey, Rules),
-                new KeyValuePair<string, string?>(SessionServerConfiguration.LandingPageKey, "https://app.example.com/"),
+                new KeyValuePair<string, string?>(SessionServerConfiguration.LandingPageKey, landingPage),
             })
             .Build());
         try
@@ -505,14 +608,15 @@ public class RedirectBaseReturnAddressTests
         }
     }
 
-    private static IHttpRequest CallbackWithCookie(string redirectBase)
+    private static IHttpRequest CallbackWithCookie(string? redirectBase)
     {
         var request = new DefaultHttpContext().Request;
         request.Method = "GET";
         request.Scheme = "https";
         request.Host = new HostString("app.example.com");
         request.Path = "/auth/TestRedirect";
-        request.Headers.Cookie = $"e5-redirect-base={redirectBase}";
+        if (redirectBase is not null)
+            request.Headers.Cookie = $"e5-redirect-base={redirectBase}";
         return new CoreHttpRequest(request, razorViewEngine: null!, CancellationToken.None);
     }
 
@@ -545,6 +649,54 @@ public class RedirectBaseReturnAddressTests
 
         Assert.DoesNotContain("outside.example.net", outcome);
         Assert.StartsWith("invalid:", outcome);
+    }
+
+    /// <summary>
+    /// With no return address the landing page is used. A base that moves it, and its
+    /// <c>request_id</c>, to a host that is not allowed is refused as well.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ABaseOnAHostThatIsNotAllowed_DoesNotMoveTheLandingPage(bool viaApplication)
+    {
+        var authorization = await ReturnAddressTests.SeedAsync(null);
+
+        var outcome = await WithRulesAsync(() => RedirectAsync(viaApplication, authorization, CallbackWithCookie("elsewhere")));
+
+        Assert.DoesNotContain("outside.example.net", outcome);
+        Assert.StartsWith("invalid:", outcome);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ABaseOnAnAllowedHost_MovesTheLandingPage(bool viaApplication)
+    {
+        var authorization = await ReturnAddressTests.SeedAsync(null);
+
+        var outcome = await WithRulesAsync(() => RedirectAsync(viaApplication, authorization, CallbackWithCookie("partner")));
+
+        Assert.StartsWith("redirect:https://allowed.example.com/", outcome);
+        Assert.Contains($"request_id={authorization.id}", outcome);
+    }
+
+    /// <summary>
+    /// The configured landing page is the application's own choice: it is used on any host while no
+    /// resolver moves it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnUnmovedLandingPage_IsRedirectedTo_OnAnyHost(bool viaApplication)
+    {
+        var authorization = await ReturnAddressTests.SeedAsync(null);
+
+        var outcome = await WithRulesAsync("https://unlisted.example.org/home",
+            () => RedirectAsync(viaApplication, authorization, CallbackWithCookie(null)));
+
+        Assert.StartsWith("redirect:https://unlisted.example.org/home", outcome);
+        Assert.Contains($"request_id={authorization.id}", outcome);
     }
 
     [Theory]
