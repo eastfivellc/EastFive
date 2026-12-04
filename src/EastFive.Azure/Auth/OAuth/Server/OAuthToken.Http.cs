@@ -220,6 +220,49 @@ namespace EastFive.Azure.OAuth.Server
                 () => false);
         }
 
+        internal enum RefreshTokenReplacement
+        {
+            /// <summary>The replacement was stored and, when rotating, the old token now points at it.</summary>
+            Issued,
+            /// <summary>The replacement could not be stored.</summary>
+            NotStored,
+            /// <summary>Another request rotated the old token first; the replacement was stored and then revoked.</summary>
+            AlreadyRotated,
+        }
+
+        /// <summary>
+        /// Stores <paramref name="replacement"/> and, when <paramref name="rotateFrom"/> is given,
+        /// rotates that token to it. When the rotation finds the token already rotated, the
+        /// replacement just stored is revoked so it does not stay usable.
+        /// </summary>
+        internal static async Task<RefreshTokenReplacement> StoreReplacementRefreshTokenAsync(
+            OAuthRefreshTokenRecord replacement,
+            IRefOptional<OAuthRefreshTokenRecord> rotateFrom)
+        {
+            var stored = await replacement.StorageCreateAsync(
+                created => true,
+                onAlreadyExists: () => false);
+            if (!stored)
+                return RefreshTokenReplacement.NotStored;
+
+            if (!rotateFrom.HasValueNotNull())
+                return RefreshTokenReplacement.Issued;
+
+            var rotated = await RotateRefreshTokenAsync(rotateFrom.Ref, replacement.@ref);
+            if (rotated)
+                return RefreshTokenReplacement.Issued;
+
+            await replacement.@ref.StorageUpdateAsync2(
+                toUpdate =>
+                {
+                    toUpdate.revoked = true;
+                    return toUpdate;
+                },
+                updated => true,
+                () => false);
+            return RefreshTokenReplacement.AlreadyRotated;
+        }
+
         internal static async Task<int> RevokeFamilyAsync(Guid familyId)
         {
             var revokedCount = 0;
@@ -401,31 +444,12 @@ namespace EastFive.Azure.OAuth.Server
                                         expiresOn = DateTime.UtcNow + OAuthServer.RefreshTokenDuration(),
                                         revoked = false,
                                     };
-                                    var stored = await refreshRecord.StorageCreateAsync(
-                                        created => true,
-                                        onAlreadyExists: () => false);
-                                    if (!stored)
+                                    var replaced = await StoreReplacementRefreshTokenAsync(refreshRecord, rotateFrom);
+                                    if (replaced == RefreshTokenReplacement.NotStored)
                                         return Error(onError, "server_error", "Please retry the request.");
-
-                                    if (rotateFrom.HasValueNotNull())
-                                    {
-                                        var rotated = await RotateRefreshTokenAsync(rotateFrom.Ref, refreshRecordRef);
-                                        if (!rotated)
-                                        {
-                                            // Another request rotated this refresh token first; the
-                                            // token just stored for this request must not stay usable.
-                                            await refreshRecordRef.StorageUpdateAsync2(
-                                                toUpdate =>
-                                                {
-                                                    toUpdate.revoked = true;
-                                                    return toUpdate;
-                                                },
-                                                updated => true,
-                                                () => false);
-                                            return Error(onError, "invalid_grant",
-                                                "The refresh token has already been used.");
-                                        }
-                                    }
+                                    if (replaced == RefreshTokenReplacement.AlreadyRotated)
+                                        return Error(onError, "invalid_grant",
+                                            "The refresh token has already been used.");
 
                                     var response = new TokenSuccessResponse
                                     {

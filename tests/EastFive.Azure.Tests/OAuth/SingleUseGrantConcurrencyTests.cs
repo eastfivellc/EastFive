@@ -88,6 +88,41 @@ public class SingleUseGrantConcurrencyTests : TestSession
         }
     }
 
+    /// <summary>
+    /// Each caller stores its own replacement token and rotates the same old one. The callers
+    /// that lose must not be left holding a usable replacement.
+    /// </summary>
+    [Fact]
+    public async Task ConcurrentReplacementsOfOneRefreshToken_OnlyTheWinnersReplacementStaysUsable()
+    {
+        for (var round = 0; round < Rounds; round++)
+        {
+            var original = await SeedRefreshTokenAsync();
+            var replacements = Enumerable.Range(0, Concurrent)
+                .Select(_ => NewRefreshToken())
+                .ToArray();
+
+            var outcomes = await Task.WhenAll(replacements.Select(replacement => Task.Run(() =>
+                OAuthToken.StoreReplacementRefreshTokenAsync(replacement, original.Optional()))));
+
+            Assert.Equal(1, outcomes.Count(o => o == OAuthToken.RefreshTokenReplacement.Issued));
+            Assert.Equal(Concurrent - 1, outcomes.Count(o => o == OAuthToken.RefreshTokenReplacement.AlreadyRotated));
+
+            var winner = replacements[Array.IndexOf(outcomes, OAuthToken.RefreshTokenReplacement.Issued)];
+            var stored = await original.StorageGetAsync(record => record, () => throw new Exception("missing"));
+            Assert.True(stored.revoked);
+            Assert.Equal(winner.@ref.id, stored.replacedBy.id);
+
+            for (var i = 0; i < Concurrent; i++)
+            {
+                var replacement = await replacements[i].@ref.StorageGetAsync(
+                    record => record, () => throw new Exception("replacement missing"));
+                var isWinner = outcomes[i] == OAuthToken.RefreshTokenReplacement.Issued;
+                Assert.Equal(!isWinner, replacement.revoked);
+            }
+        }
+    }
+
     [Fact]
     public async Task RotatingARevokedRefreshToken_DoesNotRotate()
     {
@@ -176,8 +211,15 @@ public class SingleUseGrantConcurrencyTests : TestSession
 
     private static async Task<IRef<OAuthRefreshTokenRecord>> SeedRefreshTokenAsync(bool revoked = false)
     {
+        var record = NewRefreshToken(revoked);
+        Assert.True(await record.StorageCreateAsync(created => true, onAlreadyExists: () => false));
+        return record.@ref;
+    }
+
+    private static OAuthRefreshTokenRecord NewRefreshToken(bool revoked = false)
+    {
         var token = OAuthServer.GenerateSecret();
-        var record = new OAuthRefreshTokenRecord
+        return new OAuthRefreshTokenRecord
         {
             @ref = OAuthServer.ComputeLookupGuid(token).AsRef<OAuthRefreshTokenRecord>(),
             tokenHash = OAuthServer.ComputeSecretHash(token),
@@ -188,8 +230,6 @@ public class SingleUseGrantConcurrencyTests : TestSession
             expiresOn = DateTime.UtcNow.AddDays(1),
             revoked = revoked,
         };
-        Assert.True(await record.StorageCreateAsync(created => true, onAlreadyExists: () => false));
-        return record.@ref;
     }
 
     #endregion
