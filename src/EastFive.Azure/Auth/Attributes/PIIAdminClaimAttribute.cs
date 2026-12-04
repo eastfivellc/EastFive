@@ -26,7 +26,10 @@ namespace EastFive.Azure.Auth
                 if (request.IsLocalHostRequest())
                     return continueInvocation(parameters, bindingContexts, method, httpApp, request);
 
-            if (!request.IsAuthorizedForRole(ClaimValue))
+            // A Super Admin passes, as at every other role gate: it can grant itself this role,
+            // so refusing it here only adds a step.
+            if (!request.IsAuthorizedForRole(ClaimValue)
+                    && !request.IsAuthorizedForRole(ClaimValues.Roles.SuperAdmin))
                 return request
                     .CreateResponse(System.Net.HttpStatusCode.Forbidden)
                     .AddReason($"{method.DeclaringType.FullName}..{method.Name} requires roll claim `{ClaimValue}`")
