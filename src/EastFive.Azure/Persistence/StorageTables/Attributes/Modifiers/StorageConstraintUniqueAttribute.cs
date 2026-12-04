@@ -274,7 +274,11 @@ namespace EastFive.Persistence.Azure.StorageTables
             var hashRowKey = GetHashRowKey(memberInfo, valueUpdated, out string hashKeys);
             var hashPartitionKey = memberInfo.DeclaringType.Name;
             var tableName = GetLookupTableName(memberInfo);
-            return await repository.UpdateOrCreateAsync<StorageLookupTable, TResult>(
+            // Claim the new value first. The previous value's lookup row is released only once the
+            // claim is known to have succeeded: the claim can be rerun after a conflicting write
+            // (and the rerun can find the value taken by another resource), and work done inside
+            // an attempt that does not count cannot be taken back.
+            var claimed = await repository.UpdateOrCreateAsync<StorageLookupTable, bool>(
                     hashRowKey, hashPartitionKey,
                 async (created, lookup, saveAsync) =>
                 {
@@ -297,45 +301,48 @@ namespace EastFive.Persistence.Azure.StorageTables
                     // 2026-07-15; previously ANY update of an entity with an unchanged
                     // [StorageConstraintUnique] member failed with "Modifiers failed to execute").
                     if (ClaimedByDifferentResource())
-                        return onFailure();
+                        return false;
 
-                    async Task<Func<Task>> RollbackMaybeAsync()
-                    {
-                        if (IsIgnored(memberInfo, valueExisting))
-                            return default(Func<Task>);
-                        // Only remove the previous value's lookup row when the value actually
-                        // changed (otherwise the row just claimed above would be deleted).
-                        var existingHashRowKey = GetHashRowKey(memberInfo, valueExisting, out string discard);
-                        if (existingHashRowKey == hashRowKey)
-                            return default(Func<Task>);
-                        return await ExecuteDeleteAsync(memberInfo, rowKeyRef, partitionKeyRef,
-                            valueExisting, dictionaryExisting,
-                            repository,
-                            (rb) => rb,
-                            () => default);
-                    }
-
-                    var rollbackMaybeTask = RollbackMaybeAsync();
                     lookup.rowKeyRef = rowKeyRef;
                     lookup.partitionKeyRef = partitionKeyRef;
                     lookup.rawHash = hashKeys; // Store raw hash to make the table easier to debug
                     await saveAsync(lookup);
-                    var rollbackMaybe = await rollbackMaybeTask;
-
-                    Func<Task<bool>> rollback =
-                        async () =>
-                        {
-                            if (!rollbackMaybe.IsDefaultOrNull())
-                                await rollbackMaybe();
-                            return await repository.DeleteAsync<StorageLookupTable, bool>(hashRowKey, hashPartitionKey,
-                                    (discard) => true,
-                                    () => false,
-                                    onFailure: (codes, why) => false,
-                                    tableName: tableName);
-                        };
-                    return onSuccessWithRollback(rollback);
+                    return true;
                 },
                 tableName: tableName);
+            if (!claimed)
+                return onFailure();
+
+            async Task<Func<Task>> ReleasePreviousValueAsync()
+            {
+                if (IsIgnored(memberInfo, valueExisting))
+                    return default(Func<Task>);
+                // Only remove the previous value's lookup row when the value actually
+                // changed (otherwise the row just claimed above would be deleted).
+                var existingHashRowKey = GetHashRowKey(memberInfo, valueExisting, out string discard);
+                if (existingHashRowKey == hashRowKey)
+                    return default(Func<Task>);
+                return await ExecuteDeleteAsync(memberInfo, rowKeyRef, partitionKeyRef,
+                    valueExisting, dictionaryExisting,
+                    repository,
+                    (rb) => rb,
+                    () => default);
+            }
+
+            var rollbackMaybe = await ReleasePreviousValueAsync();
+
+            Func<Task<bool>> rollback =
+                async () =>
+                {
+                    if (!rollbackMaybe.IsDefaultOrNull())
+                        await rollbackMaybe();
+                    return await repository.DeleteAsync<StorageLookupTable, bool>(hashRowKey, hashPartitionKey,
+                            (discard) => true,
+                            () => false,
+                            onFailure: (codes, why) => false,
+                            tableName: tableName);
+                };
+            return onSuccessWithRollback(rollback);
         }
 
         public async Task<TResult> ExecuteDeleteAsync<TEntity, TResult>(MemberInfo memberInfo, 

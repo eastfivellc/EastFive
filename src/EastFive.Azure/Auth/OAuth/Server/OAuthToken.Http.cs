@@ -101,16 +101,7 @@ namespace EastFive.Azure.OAuth.Server
                 async codeRecord =>
                 {
                     // single-use: consume atomically before any validation response
-                    var freshlyConsumed = await codeRef.StorageUpdateAsync2(
-                        toUpdate =>
-                        {
-                            if (toUpdate.consumed)
-                                return toUpdate;
-                            toUpdate.consumed = true;
-                            return toUpdate;
-                        },
-                        updated => !codeRecord.consumed,
-                        () => false);
+                    var freshlyConsumed = await ConsumeCodeAsync(codeRef);
                     if (!freshlyConsumed)
                         return Error(onError, "invalid_grant", "The authorization code has already been used.");
 
@@ -135,6 +126,26 @@ namespace EastFive.Azure.OAuth.Server
                         onIssued, onError);
                 },
                 () => Error(onError, "invalid_grant", "Invalid authorization code.").AsTask());
+        }
+
+        /// <summary>
+        /// Marks the code consumed and reports whether this call is the one that consumed it.
+        /// The answer comes from the write that won, not from an earlier read: the storage
+        /// update reruns the modifier on a fresh read after a write conflict, so the flag is
+        /// reset on every run and the last run (the one that was saved) decides.
+        /// </summary>
+        internal static Task<bool> ConsumeCodeAsync(IRef<OAuthAuthorizationCode> codeRef)
+        {
+            var consumedHere = false;
+            return codeRef.StorageUpdateAsync2(
+                toUpdate =>
+                {
+                    consumedHere = !toUpdate.consumed;
+                    toUpdate.consumed = true;
+                    return toUpdate;
+                },
+                updated => consumedHere,
+                () => false);
         }
 
         #endregion
@@ -181,6 +192,75 @@ namespace EastFive.Azure.OAuth.Server
                         rotateFrom: tokenRef.Optional());
                 },
                 () => Error(onError, "invalid_grant", "Invalid refresh token.").AsTask());
+        }
+
+        /// <summary>
+        /// Revokes <paramref name="rotateFrom"/> in favor of <paramref name="replacement"/> and
+        /// reports whether this call is the one that revoked it. A refresh token rotates once:
+        /// when it was already revoked (by another rotation or by family revocation) it is left
+        /// as it is and the answer is false. The answer is decided by the write that was saved,
+        /// since the storage update reruns the modifier after a write conflict.
+        /// </summary>
+        internal static Task<bool> RotateRefreshTokenAsync(
+            IRef<OAuthRefreshTokenRecord> rotateFrom,
+            IRef<OAuthRefreshTokenRecord> replacement)
+        {
+            var rotatedHere = false;
+            return rotateFrom.StorageUpdateAsync2(
+                toUpdate =>
+                {
+                    rotatedHere = !toUpdate.revoked;
+                    if (!rotatedHere)
+                        return toUpdate;
+                    toUpdate.revoked = true;
+                    toUpdate.replacedBy = replacement.Optional();
+                    return toUpdate;
+                },
+                updated => rotatedHere,
+                () => false);
+        }
+
+        internal enum RefreshTokenReplacement
+        {
+            /// <summary>The replacement was stored and, when rotating, the old token now points at it.</summary>
+            Issued,
+            /// <summary>The replacement could not be stored.</summary>
+            NotStored,
+            /// <summary>Another request rotated the old token first; the replacement was stored and then revoked.</summary>
+            AlreadyRotated,
+        }
+
+        /// <summary>
+        /// Stores <paramref name="replacement"/> and, when <paramref name="rotateFrom"/> is given,
+        /// rotates that token to it. When the rotation finds the token already rotated, the
+        /// replacement just stored is revoked so it does not stay usable.
+        /// </summary>
+        internal static async Task<RefreshTokenReplacement> StoreReplacementRefreshTokenAsync(
+            OAuthRefreshTokenRecord replacement,
+            IRefOptional<OAuthRefreshTokenRecord> rotateFrom)
+        {
+            var stored = await replacement.StorageCreateAsync(
+                created => true,
+                onAlreadyExists: () => false);
+            if (!stored)
+                return RefreshTokenReplacement.NotStored;
+
+            if (!rotateFrom.HasValueNotNull())
+                return RefreshTokenReplacement.Issued;
+
+            var rotated = await RotateRefreshTokenAsync(rotateFrom.Ref, replacement.@ref);
+            if (rotated)
+                return RefreshTokenReplacement.Issued;
+
+            await replacement.@ref.StorageUpdateAsync2(
+                toUpdate =>
+                {
+                    toUpdate.revoked = true;
+                    return toUpdate;
+                },
+                updated => true,
+                () => false);
+            return RefreshTokenReplacement.AlreadyRotated;
         }
 
         internal static async Task<int> RevokeFamilyAsync(Guid familyId)
@@ -364,22 +444,12 @@ namespace EastFive.Azure.OAuth.Server
                                         expiresOn = DateTime.UtcNow + OAuthServer.RefreshTokenDuration(),
                                         revoked = false,
                                     };
-                                    var stored = await refreshRecord.StorageCreateAsync(
-                                        created => true,
-                                        onAlreadyExists: () => false);
-                                    if (!stored)
+                                    var replaced = await StoreReplacementRefreshTokenAsync(refreshRecord, rotateFrom);
+                                    if (replaced == RefreshTokenReplacement.NotStored)
                                         return Error(onError, "server_error", "Please retry the request.");
-
-                                    if (rotateFrom.HasValueNotNull())
-                                        await rotateFrom.Ref.StorageUpdateAsync2(
-                                            toUpdate =>
-                                            {
-                                                toUpdate.revoked = true;
-                                                toUpdate.replacedBy = refreshRecordRef.Optional();
-                                                return toUpdate;
-                                            },
-                                            updated => true,
-                                            () => false);
+                                    if (replaced == RefreshTokenReplacement.AlreadyRotated)
+                                        return Error(onError, "invalid_grant",
+                                            "The refresh token has already been used.");
 
                                     var response = new TokenSuccessResponse
                                     {
