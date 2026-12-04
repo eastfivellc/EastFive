@@ -180,16 +180,22 @@ namespace EastFive.Azure.Auth
 
                     #endregion
 
+                    // The update returns the response rather than running it: Authorization has an
+                    // ETag, so on a write conflict the storage driver reruns the update on a fresh
+                    // read and keeps the rerun's answer, but lets the first attempt finish too. A
+                    // response built inside the update (redirect hooks, the caller's continuation,
+                    // which may create a session) would run once per attempt.
                     var authorizationRef = authorizationRefMaybe.Ref;
-                    return await authorizationRef.StorageUpdateAsync(
+                    var respond = await authorizationRef.StorageUpdateAsync<Authorization, Func<Task<TResult>>>(
                         async (authorization, saveAsync) =>
                         {
                             // Refused before anything is saved: the authorization stays as it was.
                             if (RefusedForBrowser(authorization))
-                                return Refused(authorization, SignInBrowserBinding.RefusedReason,
-                                    application.GetAccountInformationProvider(), request,
-                                    onRejectionRedirect, onGeneralFailure);
-                            return await ProcessAsync(authorization,
+                                return () => Refused(authorization, SignInBrowserBinding.RefusedReason,
+                                        application.GetAccountInformationProvider(), request,
+                                        onRejectionRedirect, onGeneralFailure)
+                                    .AsTask();
+                            return await ProcessDeferredAsync(authorization,
                                     saveAsync,
                                     authentication, externalAccountKey, extraParams,
                                     application, request, endpoints, loginProvider, baseUri,
@@ -198,10 +204,8 @@ namespace EastFive.Azure.Auth
                                     telemetry,
                                 onRejectionRedirect);
                         },
-                        () =>
-                        {
-                            return onAuthorizationNotFound();
-                        });
+                        onNotFound: () => () => onAuthorizationNotFound().AsTask());
+                    return await respond();
                 },
                 (authorizationRef, extraparams) => onGeneralFailure("Cannot use logout to authenticate").AsTask(),
                 (why) => onCouldNotConnect(why).AsTask(),
@@ -220,42 +224,57 @@ namespace EastFive.Azure.Auth
             TelemetryClient telemetry,
             Func<Uri, TResult> onRejectionRedirect = default)
         {
-            return await await AuthorizeWithAccountAsync(
+            var respond = await ProcessDeferredAsync(authorization, saveAsync,
+                    authenticationMethod, externalAccountKey, extraParams,
+                    application, request, endpoints, loginProvider, baseUri,
+                onRedirect,
+                onGeneralFailure,
+                    telemetry,
+                onRejectionRedirect);
+            return await respond();
+        }
+
+        /// <summary>
+        /// <see cref="ProcessAsync"/>, up to and including the save: identifies the account and saves
+        /// the authorization, then returns, without running it, what builds the response (the
+        /// redirect hooks, <paramref name="onRedirect"/>, or the refusal). A caller inside a storage
+        /// update returns it from the update and runs it once the update has committed, so the
+        /// response runs once even when a write conflict reruns the update.
+        /// </summary>
+        internal static Task<Func<Task<TResult>>> ProcessDeferredAsync<TResult>(Authorization authorization,
+                Func<Authorization, Task> saveAsync,
+                Method authenticationMethod, string externalAccountKey,
+                IDictionary<string, string> extraParams,
+                IApplication application, IHttpRequest request,
+                IInvokeApplication endpoints, IProvideLogin loginProvider,
+                Uri baseUri,
+            Func<Uri, Guid?, Func<IHttpResponse, IHttpResponse>, TResult> onRedirect,
+            Func<string, TResult> onGeneralFailure,
+            TelemetryClient telemetry,
+            Func<Uri, TResult> onRejectionRedirect = default)
+        {
+            return AuthorizeWithAccountAsync<Func<Task<TResult>>>(
                     authorization, saveAsync,
                     authenticationMethod, externalAccountKey, extraParams,
                     application, request, loginProvider, baseUri,
 
                 onAccountLocated: (internalAccountId, authorizationUpdated) =>
-                {
-                    return CreateLoginResponseAsync(
+                    () => CreateLoginResponseAsync(
                                 internalAccountId, extraParams,
                                 authenticationMethod, authorizationUpdated,
                                 application, request, endpoints, baseUri, loginProvider,
-                            (url, modifier) =>
-                            {
-                                // await saveAsync(authorization);
-                                return onRedirect(url, internalAccountId, modifier);
-                            },
-                            (why) =>
-                            {
-                                //await saveAsync(authorization);
-                                return onGeneralFailure(why);
-                            },
-                                telemetry);
-                },
+                            (url, modifier) => onRedirect(url, internalAccountId, modifier),
+                            (why) => onGeneralFailure(why),
+                                telemetry),
 
-                onInterupted:(interceptionUrl, internalAccountId, authorizationUpdated) =>
-                {
-                    return onRedirect(interceptionUrl, internalAccountId, m => m).AsTask();
-                },
+                onInterupted: (interceptionUrl, internalAccountId, authorizationUpdated) =>
+                    () => onRedirect(interceptionUrl, internalAccountId, m => m).AsTask(),
 
-                onGeneralFailure:(why, authorizationUpdated) =>
-                {
-                    return Refused(authorizationUpdated, why,
+                onGeneralFailure: (why, authorizationUpdated) =>
+                    () => Refused(authorizationUpdated, why,
                             application.GetAccountInformationProvider(), request,
                         onRejectionRedirect,
-                        onGeneralFailure).AsTask();
-                },
+                        onGeneralFailure).AsTask(),
                     telemetry: telemetry);
         }
 
