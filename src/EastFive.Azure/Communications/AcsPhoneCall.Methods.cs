@@ -435,6 +435,8 @@ namespace EastFive.Azure.Communications
                 .CreateAutomationClient(
                     async client =>
                     {
+                        var recordingId = string.Empty;
+                        var recordingFailure = default(string);
                         try
                         {
                             var recordingOptions = new StartRecordingOptions(new ServerCallLocator(phoneCall.serverCallId))
@@ -445,31 +447,58 @@ namespace EastFive.Azure.Communications
                             };
 
                             var recordingResult = await client.GetCallRecording().StartAsync(recordingOptions);
-
-                            return await phoneCall.acsPhoneCallRef.StorageUpdateAsync(
-                                async (current, saveAsync) =>
-                                {
-                                    current.recordingId = recordingResult.Value.RecordingId;
-                                    current.recordingState = RecordingState.Starting;
-                                    await saveAsync(current);
-                                    return onRecordingStarted(current);
-                                },
-                                onNotFound: () => onFailure("AcsPhoneCall deleted."));
+                            recordingId = recordingResult.Value.RecordingId;
                         }
                         catch (Exception ex)
                         {
                             // Log recording failure but don't fail the call
-                            return await phoneCall.acsPhoneCallRef.StorageUpdateAsync(
-                                async (current, saveAsync) =>
-                                {
-                                    current.recordingState = RecordingState.Failed;
-                                    await saveAsync(current);
-                                    return onRecordingFailure(ex.Message, current);
-                                },
-                                onNotFound: () => onFailure("AcsPhoneCall deleted."));
+                            recordingFailure = ex.Message;
                         }
+
+                        if (recordingFailure is null)
+                            return await SaveRecordingStateAsync(phoneCall.acsPhoneCallRef,
+                                current =>
+                                {
+                                    current.recordingId = recordingId;
+                                    current.recordingState = RecordingState.Starting;
+                                    return current;
+                                },
+                                onSaved: saved => onRecordingStarted(saved),
+                                onNotFound: () => onFailure("AcsPhoneCall deleted."));
+
+                        return await SaveRecordingStateAsync(phoneCall.acsPhoneCallRef,
+                            current =>
+                            {
+                                current.recordingState = RecordingState.Failed;
+                                return current;
+                            },
+                            onSaved: saved => onRecordingFailure(recordingFailure, saved),
+                            onNotFound: () => onFailure("AcsPhoneCall deleted."));
                     },
                     (why) => onFailure(why).AsTask());
+        }
+
+        /// <summary>
+        /// Saves a recording-state change to the call and then calls <paramref name="onSaved"/>
+        /// once, with the document that was saved. The update returns the callback rather than
+        /// running it: on a write conflict the storage driver reruns the update on a fresh read
+        /// and keeps the rerun's answer, but lets the first attempt finish too, so a callback run
+        /// inside the update would run once per attempt.
+        /// </summary>
+        internal static async Task<TResult> SaveRecordingStateAsync<TResult>(IRef<AcsPhoneCall> phoneCallRef,
+            Func<AcsPhoneCall, AcsPhoneCall> modify,
+            Func<AcsPhoneCall, TResult> onSaved,
+            Func<TResult> onNotFound)
+        {
+            var outcome = await phoneCallRef.StorageUpdateAsync<AcsPhoneCall, Func<TResult>>(
+                async (current, saveAsync) =>
+                {
+                    var modified = modify(current);
+                    await saveAsync(modified);
+                    return () => onSaved(modified);
+                },
+                onNotFound: () => onNotFound);
+            return outcome();
         }
 
         #endregion
