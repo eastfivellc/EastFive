@@ -254,16 +254,7 @@ namespace EastFive.Azure.OAuth.Server
                     var redirectUri = new Uri(authorizeRequest.redirectUri, UriKind.Absolute);
 
                     // single-use: consume the request regardless of the decision
-                    var consumed = await requestRef.StorageUpdateAsync2(
-                        toUpdate =>
-                        {
-                            if (toUpdate.status != OAuthAuthorizeRequest.StatusConsentPending)
-                                return toUpdate;
-                            toUpdate.status = OAuthAuthorizeRequest.StatusConsumed;
-                            return toUpdate;
-                        },
-                        updated => true,
-                        () => false);
+                    var consumed = await ConsumeConsentAsync(requestRef);
                     if (!consumed)
                         return ErrorPage(onPage, "invalid_request", "Unknown authorization request.");
 
@@ -313,6 +304,27 @@ namespace EastFive.Azure.OAuth.Server
                 .FirstAsync(
                     client => onFound(client),
                     () => onNotFound());
+        }
+
+        /// <summary>
+        /// Moves a consent-pending request to consumed and reports whether this call is the one
+        /// that moved it. Decided by the write that was saved: the storage update reruns the
+        /// modifier on a fresh read after a write conflict, so the flag is reset on every run.
+        /// </summary>
+        internal static Task<bool> ConsumeConsentAsync(IRef<OAuthAuthorizeRequest> requestRef)
+        {
+            var consumedHere = false;
+            return requestRef.StorageUpdateAsync2(
+                toUpdate =>
+                {
+                    consumedHere = toUpdate.status == OAuthAuthorizeRequest.StatusConsentPending;
+                    if (!consumedHere)
+                        return toUpdate;
+                    toUpdate.status = OAuthAuthorizeRequest.StatusConsumed;
+                    return toUpdate;
+                },
+                updated => consumedHere,
+                () => false);
         }
 
         private static bool IsUsable(OAuthAuthorizeRequest authorizeRequest, string expectedStatus)
