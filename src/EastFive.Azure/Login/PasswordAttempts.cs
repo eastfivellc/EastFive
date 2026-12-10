@@ -69,16 +69,17 @@ namespace EastFive.Azure.Login
             return now < lastFailure + wait;
         }
 
-        /// <summary>Whether <paramref name="attemptsRef"/> has a row, and whether it must wait.</summary>
-        internal static Task<(bool exists, bool waiting)> ReadAsync(IRef<PasswordAttempts> attemptsRef, DateTime now) =>
-            attemptsRef.StorageGetAsync(
-                attempts => (true, attempts.IsWaitingAt(now)),
-                () => (false, false));
-
-        internal static Task RecordFailureAsync(IRef<PasswordAttempts> attemptsRef, DateTime now) =>
+        /// <summary>
+        /// Counts a check as a wrong password before it is made, unless the username must wait;
+        /// false when it must. A right password then clears the row. Counting first, under the
+        /// row's ETag, is what stops concurrent checks from all passing before any is recorded.
+        /// </summary>
+        internal static Task<bool> TryReserveAsync(IRef<PasswordAttempts> attemptsRef, DateTime now) =>
             attemptsRef.StorageCreateOrUpdateAsync<PasswordAttempts, bool>(
                 async (created, attempts, saveAsync) =>
                 {
+                    if (!created && attempts.IsWaitingAt(now))
+                        return false;
                     attempts.failures = (created ? 0 : attempts.FailuresAt(now)) + 1;
                     attempts.lastFailure = now;
                     await saveAsync(attempts);
@@ -121,6 +122,9 @@ namespace EastFive.Azure.Login
             return hostBudget.TryTake(perSecond, Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
         }
 
+        /// <summary>Gives back a check taken by <see cref="TryTakeHash"/> and not made.</summary>
+        internal static void ReturnHash() => (scopedBudget.Value?.budget ?? hostBudget).Return();
+
         /// <summary>
         /// A budget of its own, full, for the current async flow until disposed, refilled by
         /// <see cref="UtcNow"/>, so that a test neither drains nor depends on the host's.
@@ -136,13 +140,15 @@ namespace EastFive.Azure.Login
         {
             private readonly object gate = new();
             private double tokens = double.NaN;
+            private double capacity;
             private double lastSeconds;
 
             public bool TryTake(double perSecond, double nowSeconds)
             {
                 lock (gate)
                 {
-                    var capacity = perSecond * BurstSeconds;
+                    // At least one, or a rate under one per burst could never admit a check.
+                    capacity = perSecond > 0 ? Math.Max(1, perSecond * BurstSeconds) : 0;
                     tokens = double.IsNaN(tokens)
                         ? capacity
                         : Math.Min(capacity, tokens + Math.Max(0, nowSeconds - lastSeconds) * perSecond);
@@ -152,6 +158,12 @@ namespace EastFive.Azure.Login
                     tokens -= 1;
                     return true;
                 }
+            }
+
+            public void Return()
+            {
+                lock (gate)
+                    tokens = Math.Min(capacity, tokens + 1);
             }
         }
 

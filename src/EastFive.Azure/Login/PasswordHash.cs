@@ -59,7 +59,11 @@ namespace EastFive.Azure.Login
 
             var actual = Derive(password, salt, iterations);
             if (!CryptographicOperations.FixedTimeEquals(actual, expected))
+            {
+                if (iterations < Iterations)
+                    Derive(password, DummySalt, Iterations - iterations);
                 return false;
+            }
             needsRehash = iterations < Iterations;
             return true;
         }

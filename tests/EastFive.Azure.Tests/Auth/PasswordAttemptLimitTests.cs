@@ -5,6 +5,7 @@ using EastFive.Azure.Login;
 using EastFive.Azure.Persistence.AzureStorageTables;
 
 using LoginAccount = EastFive.Azure.Login.Account;
+using LoginEndpoints = EastFive.Azure.Login.Login;
 
 namespace EastFive.Azure.Tests.Auth;
 
@@ -181,6 +182,68 @@ public class PasswordAttemptLimitTests
         now = Start.AddSeconds(1);
         Assert.Equal("valid", await CheckAsync(user, Password));
         Assert.Equal(PasswordAttempts.TooManyAttempts, await CheckAsync(user, Password));
+    }
+
+    [Fact]
+    public async Task ConcurrentWrongPasswords_AreLimitedTheSame()
+    {
+        using var clock = PasswordAttempts.UseClock(() => now);
+        var user = await SeedAsync();
+
+        var answers = await Task.WhenAll(Enumerable.Range(0, 12).Select(_ => CheckAsync(user, Wrong)));
+
+        Assert.Equal(5, answers.Count(answer => answer == Incorrect));
+        Assert.Equal(7, answers.Count(answer => answer == PasswordAttempts.TooManyAttempts));
+        Assert.Equal(PasswordAttempts.TooManyAttempts, await CheckAsync(user, Password));
+    }
+
+    [Fact]
+    public async Task ABudgetUnderOneCheckInTenSeconds_StillAdmitsOneAtItsRate()
+    {
+        using var clock = PasswordAttempts.UseClock(() => now);
+        using var budget = PasswordAttempts.UseHashBudget(hashesPerSecond: 0.05);
+        var user = await SeedAsync();
+
+        Assert.Equal("valid", await CheckAsync(user, Password));
+        Assert.Equal(PasswordAttempts.TooManyAttempts, await CheckAsync(user, Password));
+
+        now = Start.AddSeconds(20);
+        Assert.Equal("valid", await CheckAsync(user, Password));
+    }
+
+    [Fact]
+    public async Task AWaitingUsername_SpendsNoBudget()
+    {
+        using var clock = PasswordAttempts.UseClock(() => now);
+        using var budget = PasswordAttempts.UseHashBudget(hashesPerSecond: 1);
+        var waiting = await SeedAsync();
+        var other = await SeedAsync();
+        for (var attempt = 0; attempt < 5; attempt++)
+            await CheckAsync(waiting, Wrong);
+
+        for (var attempt = 0; attempt < PasswordAttempts.BurstSeconds; attempt++)
+            Assert.Equal(PasswordAttempts.TooManyAttempts, await CheckAsync(waiting, Password));
+
+        Assert.Equal("valid", await CheckAsync(other, Password));
+    }
+
+    [Fact]
+    public async Task OverTheHashBudget_PublicAccountCreationIsRefused()
+    {
+        using var clock = PasswordAttempts.UseClock(() => now);
+        using var budget = PasswordAttempts.UseHashBudget(hashesPerSecond: 1);
+        for (var attempt = 0; attempt < PasswordAttempts.BurstSeconds; attempt++)
+            await CheckAsync("pw-" + Guid.NewGuid().ToString("N"), Wrong);
+        var user = "pw-" + Guid.NewGuid().ToString("N");
+
+        var refusal = default(string);
+        await LoginEndpoints.CreateAccountAsync(user, Password, RoutedTestApplication.Shared, null!,
+            onCreated: (_, _) => throw new XunitException("The account was created."),
+            onUsernameAlreadyTaken: () => throw new XunitException("The username was taken."),
+            onInvalidPassword: why => { refusal = why; return null!; });
+
+        Assert.Equal(PasswordAttempts.TooManyAttempts, refusal);
+        Assert.False(await LoginAccount.GetRef(user).StorageGetAsync(_ => true, () => false));
     }
 
     #region Helpers

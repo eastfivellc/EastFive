@@ -294,11 +294,14 @@ namespace EastFive.Azure.Login
             Func<Account, TResult> onValid,
             Func<string, TResult> onInvalidPassword)
         {
-            var attemptsRef = PasswordAttempts.GetRef(userIdentification);
-            var now = PasswordAttempts.UtcNow;
-            var (hasFailures, waiting) = await PasswordAttempts.ReadAsync(attemptsRef, now);
-            if (waiting || !PasswordAttempts.TryTakeHash())
+            if (!PasswordAttempts.TryTakeHash())
                 return onInvalidPassword(PasswordAttempts.TooManyAttempts);
+            var attemptsRef = PasswordAttempts.GetRef(userIdentification);
+            if (!await PasswordAttempts.TryReserveAsync(attemptsRef, PasswordAttempts.UtcNow))
+            {
+                PasswordAttempts.ReturnHash();
+                return onInvalidPassword(PasswordAttempts.TooManyAttempts);
+            }
 
             // The update only decides. A write conflict reruns it, so the caller's continuation
             // runs after it has committed, once.
@@ -320,12 +323,8 @@ namespace EastFive.Azure.Login
                     () => (PasswordHash.Mismatch(password), default));
 
             if (!valid)
-            {
-                await PasswordAttempts.RecordFailureAsync(attemptsRef, now);
                 return onInvalidPassword("Incorrect username or password.");
-            }
-            if (hasFailures)
-                await PasswordAttempts.ClearAsync(attemptsRef);
+            await PasswordAttempts.ClearAsync(attemptsRef);
             return onValid(account);
         }
 

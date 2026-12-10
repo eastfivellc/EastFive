@@ -72,6 +72,10 @@ namespace EastFive.Azure.Login
             AlreadyExistsResponse onUsernameAlreadyTaken,
             GeneralConflictResponse onInvalidPassword)
         {
+            // Anyone may call this, and each call hashes a password.
+            if (!PasswordAttempts.TryTakeHash())
+                return onInvalidPassword(PasswordAttempts.TooManyAttempts);
+
             var method = EastFive.Azure.Auth.Method.ByMethodName(
                 CredentialProvider.IntegrationName, application);
 
