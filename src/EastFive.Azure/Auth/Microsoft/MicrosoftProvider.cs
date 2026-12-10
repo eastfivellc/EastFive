@@ -158,7 +158,7 @@ namespace EastFive.Azure.Auth.Microsoft
             this.keys = keys;
         }
 
-        private TResult Parse<TResult>(string jwtEncodedString,
+        internal TResult Parse<TResult>(string jwtEncodedString,
                 IDictionary<string, string> responseParams,
             Func<string, Guid?, IDictionary<string, string>, TResult> onSuccess,
             Func<string, TResult> onInvalidToken)
@@ -175,17 +175,8 @@ namespace EastFive.Azure.Auth.Microsoft
                         :
                         default(Guid?);
 
-                    var sourceClaims = jwtSecurityToken.Claims
-                        .Select(claim => claim.Type.PairWithValue(claim.Value))
-                        .ToArray();
-
-                    var updatedArgs = principal
-                        .Claims
-                        .Select(claim => claim.Type.PairWithValue(claim.Value))
-                        .Concat(responseParams)
-                        .Concat(sourceClaims)
-                        .Distinct(kvp => kvp.Key)
-                        .ToDictionary();
+                    var updatedArgs = IdentityClaims.TokenClaimsFirst(
+                        principal.Claims, jwtSecurityToken.Claims, responseParams);
 
                     //var emailAddr = updatedArgs["email"];
                     //var token = updatedArgs["access_token"];

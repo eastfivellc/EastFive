@@ -282,25 +282,58 @@ namespace EastFive.Azure.Login
                 () => false);
         }
 
-        public static Task<TResult> CheckCredentialsAsync<TResult>(
+        /// <summary>
+        /// Checks a username and password. A match whose stored hash is in an older format is
+        /// stored again in the current one. An unknown username costs what a wrong password does
+        /// and gets the same answer. Wrong passwords are limited per username, and checks per
+        /// host (<see cref="PasswordAttempts"/>); past either, the password is not checked.
+        /// </summary>
+        public static async Task<TResult> CheckCredentialsAsync<TResult>(
                 string userIdentification,
                 string password,
             Func<Account, TResult> onValid,
             Func<string, TResult> onInvalidPassword)
         {
-            return userIdentification
+            if (!PasswordAttempts.TryTakeHash())
+                return onInvalidPassword(PasswordAttempts.TooManyAttempts);
+            var attemptsRef = PasswordAttempts.GetRef(userIdentification);
+            if (!await PasswordAttempts.TryReserveAsync(attemptsRef, PasswordAttempts.UtcNow))
+            {
+                PasswordAttempts.ReturnHash();
+                return onInvalidPassword(PasswordAttempts.TooManyAttempts);
+            }
+
+            // The update only decides. A write conflict reruns it, so the caller's continuation
+            // runs after it has committed, once.
+            var (valid, account) = await userIdentification
                 .MD5HashGuid()
                 .AsRef<Account>()
-                .StorageGetAsync(
-                    (account) =>
+                .StorageUpdateAsync<Account, (bool, Account)>(
+                    async (account, saveAsync) =>
                     {
-                        if (account.IsPasswordValid(password))
-                            return onValid(account);
-
-                        return onInvalidPassword("Incorrect username or password.");
+                        if (!account.IsPasswordValid(password, out var needsRehash))
+                            return (false, account);
+                        if (needsRehash)
+                        {
+                            account.password = Account.GeneratePasswordHash(account.userIdentification, password);
+                            await saveAsync(account);
+                        }
+                        return (true, account);
                     },
-                    () => onInvalidPassword("Incorrect username or password."));
+                    () => (PasswordHash.Mismatch(password), default));
+
+            if (!valid)
+                return onInvalidPassword("Incorrect username or password.");
+            await PasswordAttempts.ClearAsync(attemptsRef);
+            return onValid(account);
         }
+
+        /// <summary>
+        /// Forgets the wrong passwords given for <paramref name="userIdentification"/>, ending any
+        /// wait. For a host that resets a password account's password itself.
+        /// </summary>
+        public static Task ClearAttemptsAsync(string userIdentification) =>
+            PasswordAttempts.ClearAsync(PasswordAttempts.GetRef(userIdentification));
 
         #endregion
 

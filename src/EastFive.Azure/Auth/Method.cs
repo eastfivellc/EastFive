@@ -378,7 +378,10 @@ namespace EastFive.Azure.Auth
                     return matchingLoginProvider.ParseCredentailParameters(updatedParameters,
                         (userKey, authorizationRefMaybe) =>
                         {
+                            // The provider's answer decides who signed in: a request value for an
+                            // identity claim it left out is not added back.
                             var parametersNotUpdated = parameters
+                                .WithoutIdentityClaims()
                                 .Where(param => !updatedParameters.ContainsKey(param.Key));
                             var allParameters = updatedParameters
                                 .Concat(parametersNotUpdated)

@@ -15,6 +15,7 @@ namespace EastFive.Azure.Auth
         public const string DebugLoginKey = "EastFive.Azure.Auth.DebugLogin";
         public const string EnforceSignInBrowserKey = "EastFive.Azure.Auth.EnforceSignInBrowser";
         public const string LandingPageKey = "EastFive.Security.SessionServer.RouteDefinitions.LandingPage";
+        public const string PasswordChecksPerSecondKey = "EastFive.Azure.Auth.PasswordChecksPerSecond";
         public const string PauseRedirectionsKey = "EastFive.Azure.Auth.PauseRedirections";
         public const string RedirectionsKey = "EastFive.Azure.Auth.Redirections";
         public const string TokenExpirationInMinutesKey = "EastFive.Security.SessionServer.tokenExpirationInMinutes";
@@ -41,6 +42,13 @@ namespace EastFive.Azure.Auth
             Label = "Enforce sign-in browser",
             Description = "Refuse a provider callback that does not come from the browser that started the sign-in (see SignInBrowserBinding). Off: such callbacks are logged and completed.")]
         public bool EnforceSignInBrowser { get; set; }
+
+        public const double DefaultPasswordChecksPerSecond = 2;
+
+        [ConfigurationMember(PasswordChecksPerSecondKey, Kind = ConfigurationMemberKind.Defaulted, Default = "2",
+            Label = "Password checks per second",
+            Description = "Password sign-ins each host checks per second, across every username, saving up to ten seconds' worth. Past it, password sign-ins are refused with \"too many attempts\" and not checked.")]
+        public double PasswordChecksPerSecond { get; set; }
 
         [ConfigurationMember(PauseRedirectionsKey, Kind = ConfigurationMemberKind.Defaulted, Default = "false",
             Label = "Pause logins", Description = "Refuse every login with a 'logins are paused' message.")]

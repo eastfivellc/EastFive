@@ -101,6 +101,7 @@ namespace EastFive.Azure.Login
                         account.userIdentification = userIdentification;
                         account.password = Account.GeneratePasswordHash(userIdentification, password);
                         await saveAsync(account);
+                        await Authentication.ClearAttemptsAsync(userIdentification);
                         return onCreated();
                     });
         }
@@ -156,6 +157,7 @@ namespace EastFive.Azure.Login
                     account.password = Account.GeneratePasswordHash(
                         account.userIdentification, password);
                     await saveAsync(account);
+                    await Authentication.ClearAttemptsAsync(account.userIdentification);
                     return onUpdated();
                 },
                 () => onNotFound());
@@ -169,17 +171,23 @@ namespace EastFive.Azure.Login
             return accountRef;
         }
 
+        /// <summary>
+        /// The value to store for <paramref name="password"/>: a salted PBKDF2-SHA256 hash
+        /// (<see cref="PasswordHash"/>). <paramref name="userIdentification"/> is no longer part of
+        /// it; the parameter stays so that callers are unchanged.
+        /// </summary>
         public static string GeneratePasswordHash(string userIdentification, string password)
         {
-            return $"{userIdentification} {password}".SHAHash().ToBase64String();
+            return PasswordHash.Create(password);
         }
 
-        internal bool IsPasswordValid(string password)
+        /// <summary>
+        /// Whether <paramref name="password"/> is this account's, and whether its stored hash is in
+        /// an older format or iteration count and should be written again.
+        /// </summary>
+        internal bool IsPasswordValid(string password, out bool needsRehash)
         {
-            var passwordHash = Account.GeneratePasswordHash(this.userIdentification, password);
-            if (passwordHash != this.password)
-                return false;
-            return true;
+            return PasswordHash.Verify(this.password, this.userIdentification, password, out needsRehash);
         }
     }
 }

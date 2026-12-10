@@ -84,6 +84,10 @@ public class KeyedConfigurationTests
 /// </summary>
 public class ConfiguredTests
 {
+    // A value-only read goes to the ambient configuration, which nothing else in this class
+    // initializes. Run first (or alone), the read was a SourceFailure rather than the default.
+    public ConfiguredTests() => _ = EastFive.Api.Tests.Harness.TestApplication.Shared;
+
     [ConfigurationType("ValueOnly", Label = "Value only", Description = "Fixture.")]
     private sealed class ValueOnly : IProvideConfiguration
     {
