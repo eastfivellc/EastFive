@@ -282,24 +282,39 @@ namespace EastFive.Azure.Login
                 () => false);
         }
 
-        public static Task<TResult> CheckCredentialsAsync<TResult>(
+        /// <summary>
+        /// Checks a username and password. A match whose stored hash is in an older format is
+        /// stored again in the current one. An unknown username costs what a wrong password does
+        /// and gets the same answer.
+        /// </summary>
+        public static async Task<TResult> CheckCredentialsAsync<TResult>(
                 string userIdentification,
                 string password,
             Func<Account, TResult> onValid,
             Func<string, TResult> onInvalidPassword)
         {
-            return userIdentification
+            // The update only decides. A write conflict reruns it, so the caller's continuation
+            // runs after it has committed, once.
+            var (valid, account) = await userIdentification
                 .MD5HashGuid()
                 .AsRef<Account>()
-                .StorageGetAsync(
-                    (account) =>
+                .StorageUpdateAsync<Account, (bool, Account)>(
+                    async (account, saveAsync) =>
                     {
-                        if (account.IsPasswordValid(password))
-                            return onValid(account);
-
-                        return onInvalidPassword("Incorrect username or password.");
+                        if (!account.IsPasswordValid(password, out var needsRehash))
+                            return (false, account);
+                        if (needsRehash)
+                        {
+                            account.password = Account.GeneratePasswordHash(account.userIdentification, password);
+                            await saveAsync(account);
+                        }
+                        return (true, account);
                     },
-                    () => onInvalidPassword("Incorrect username or password."));
+                    () => (PasswordHash.Mismatch(password), default));
+
+            return valid
+                ? onValid(account)
+                : onInvalidPassword("Incorrect username or password.");
         }
 
         #endregion
