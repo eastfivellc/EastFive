@@ -285,7 +285,8 @@ namespace EastFive.Azure.Login
         /// <summary>
         /// Checks a username and password. A match whose stored hash is in an older format is
         /// stored again in the current one. An unknown username costs what a wrong password does
-        /// and gets the same answer.
+        /// and gets the same answer. Wrong passwords are limited per username, and checks per
+        /// host (<see cref="PasswordAttempts"/>); past either, the password is not checked.
         /// </summary>
         public static async Task<TResult> CheckCredentialsAsync<TResult>(
                 string userIdentification,
@@ -293,6 +294,12 @@ namespace EastFive.Azure.Login
             Func<Account, TResult> onValid,
             Func<string, TResult> onInvalidPassword)
         {
+            var attemptsRef = PasswordAttempts.GetRef(userIdentification);
+            var now = PasswordAttempts.UtcNow;
+            var (hasFailures, waiting) = await PasswordAttempts.ReadAsync(attemptsRef, now);
+            if (waiting || !PasswordAttempts.TryTakeHash())
+                return onInvalidPassword(PasswordAttempts.TooManyAttempts);
+
             // The update only decides. A write conflict reruns it, so the caller's continuation
             // runs after it has committed, once.
             var (valid, account) = await userIdentification
@@ -312,10 +319,22 @@ namespace EastFive.Azure.Login
                     },
                     () => (PasswordHash.Mismatch(password), default));
 
-            return valid
-                ? onValid(account)
-                : onInvalidPassword("Incorrect username or password.");
+            if (!valid)
+            {
+                await PasswordAttempts.RecordFailureAsync(attemptsRef, now);
+                return onInvalidPassword("Incorrect username or password.");
+            }
+            if (hasFailures)
+                await PasswordAttempts.ClearAsync(attemptsRef);
+            return onValid(account);
         }
+
+        /// <summary>
+        /// Forgets the wrong passwords given for <paramref name="userIdentification"/>, ending any
+        /// wait. For a host that resets a password account's password itself.
+        /// </summary>
+        public static Task ClearAttemptsAsync(string userIdentification) =>
+            PasswordAttempts.ClearAsync(PasswordAttempts.GetRef(userIdentification));
 
         #endregion
 

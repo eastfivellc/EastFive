@@ -101,6 +101,7 @@ namespace EastFive.Azure.Login
                         account.userIdentification = userIdentification;
                         account.password = Account.GeneratePasswordHash(userIdentification, password);
                         await saveAsync(account);
+                        await Authentication.ClearAttemptsAsync(userIdentification);
                         return onCreated();
                     });
         }
@@ -156,6 +157,7 @@ namespace EastFive.Azure.Login
                     account.password = Account.GeneratePasswordHash(
                         account.userIdentification, password);
                     await saveAsync(account);
+                    await Authentication.ClearAttemptsAsync(account.userIdentification);
                     return onUpdated();
                 },
                 () => onNotFound());
