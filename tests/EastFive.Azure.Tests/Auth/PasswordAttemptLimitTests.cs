@@ -1,6 +1,7 @@
 using Xunit;
 using Xunit.Sdk;
 
+using EastFive.Azure.Auth;
 using EastFive.Azure.Login;
 using EastFive.Azure.Persistence.AzureStorageTables;
 
@@ -209,6 +210,21 @@ public class PasswordAttemptLimitTests
 
         now = Start.AddSeconds(20);
         Assert.Equal("valid", await CheckAsync(user, Password));
+    }
+
+    [Theory]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NaN)]
+    public async Task ANonFiniteBudget_IsTheDefault(double hashesPerSecond)
+    {
+        using var clock = PasswordAttempts.UseClock(() => now);
+        using var budget = PasswordAttempts.UseHashBudget(hashesPerSecond);
+        var burst = (int)(SessionServerConfiguration.DefaultPasswordChecksPerSecond * PasswordAttempts.BurstSeconds);
+
+        for (var attempt = 0; attempt < burst; attempt++)
+            Assert.Equal(Incorrect, await CheckAsync("pw-" + Guid.NewGuid().ToString("N"), Wrong));
+
+        Assert.Equal(PasswordAttempts.TooManyAttempts, await CheckAsync("pw-" + Guid.NewGuid().ToString("N"), Wrong));
     }
 
     [Fact]

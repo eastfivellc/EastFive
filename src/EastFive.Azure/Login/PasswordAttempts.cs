@@ -145,6 +145,8 @@ namespace EastFive.Azure.Login
 
             public bool TryTake(double perSecond, double nowSeconds)
             {
+                if (!double.IsFinite(perSecond))
+                    perSecond = SessionServerConfiguration.DefaultPasswordChecksPerSecond;
                 lock (gate)
                 {
                     // At least one, or a rate under one per burst could never admit a check.
